@@ -1,0 +1,16 @@
+[project]
+name = "uq-playground-rl"
+version = "0.1.0"
+description = "A UQ package for RL modelling and usage."
+authors = [
+    {name = "Iker Caballero Bragagnini",email = "ikercb2000@gmail.com"}
+]
+requires-python = ">=3.14"
+dependencies = [
+    "torch (>=2.15.0,<3.0.0)"
+]
+
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
