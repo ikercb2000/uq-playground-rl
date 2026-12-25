@@ -12,7 +12,7 @@ from .types import Device, NestedKey, Shape, TensorTree
 def tree(
     name: str, 
     spec: CompositeSpec | TensorSpec | None,
-    device: Device | str | None
+    device: Device
 )-> CompositeSpec:
     if isinstance(spec, CompositeSpec):
         return spec.to(device)
@@ -36,10 +36,10 @@ class EnvBase(ABC):
         self.batch_size = torch.Size(batch_size) # dimensions of parallel envs & groups
         self._closed = False # has interaction with env finished
         self._generator = None # local random number generator
-        self.observation_spec = tree("observation", observation_spec)
-        self.state_spec = tree("state", state_spec)
-        self.action_spec = tree("action", action_spec)
-        self.reward_spec = tree("reward", reward_spec or TensorSpec())
+        self.observation_spec = tree("observation", observation_spec, self.device)
+        self.state_spec = tree("state", state_spec, self.device)
+        self.action_spec = tree("action", action_spec, self.device)
+        self.reward_spec = tree("reward", reward_spec or TensorSpec(), self.device)
         if done_spec is None: # define some spec for finish if it does not exist
             done_spec = CompositeSpec(
                 {
