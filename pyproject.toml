@@ -6,7 +6,19 @@ authors = [
     {name = "Iker Caballero Bragagnini",email = "ikercb2000@gmail.com"}
 ]
 requires-python = "<4.0,>=3.13"
-dependencies = ["numpy (>=2.5.5,<3.0.0)", "scipy (>=1.18.1,<2.0.0)", "jax (>=0.12.1,<0.13.0)", "torch (>=2.15.0,<3.0.0)", "gymnasium (>=1.4.0,<2.0.0)", "torchrl (>=0.15.0,<0.16.0)", "cvxpy (>=1.9.4,<2.0.0)", "salib (>=1.6.0,<2.0.0)", "pytest (>=9.2.0,<10.0.0)", "probly (>=0.9.2,<0.10.0)", "commitizen (>=4.20.5,<5.0.0)"]
+dependencies = [
+    "numpy (>=2.5.5,<3.0.0)",
+    "scipy (>=1.18.1,<2.0.0)",
+    "jax (>=0.12.1,<0.13.0)",
+    "torch (>=2.15.0,<3.0.0)",
+    "gymnasium (>=1.4.0,<2.0.0)",
+    "tensordict (>=0.15.7,<0.17.0)",
+    "cvxpy (>=1.9.4,<2.0.0)",
+    "salib (>=1.6.0,<2.0.0)",
+    "pytest (>=9.2.0,<10.0.0)",
+    "probly (>=0.9.2,<0.10.0)",
+    "commitizen (>=4.20.5,<5.0.0)"
+    ]
 
 
 [build-system]
