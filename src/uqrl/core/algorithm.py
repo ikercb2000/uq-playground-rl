@@ -9,7 +9,9 @@ from .types import Device, NestedKey, TensorTree
 
 # algorithm base abstract class
 class AlgorithmBase(ABC):
-    """Track successful learning updates without requiring an optimizer."""
+    """Track successful learning updates without requiring an optimizer. Tries to
+    learn from experiences.
+    """
 
     def __init__(self, in_keys: Sequence[NestedKey], device: Device = "cpu") -> None:
         self.in_keys = list(in_keys) # transform keys for TensorTree to list
