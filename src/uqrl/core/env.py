@@ -33,7 +33,7 @@ class EnvBase(ABC):
         done_spec: CompositeSpec | None = None,
     ) -> None:
         self.device = torch.device(device)
-        self.batch_size = torch.Size(batch_size) # dimensions of parallel envs & groups
+        self.batch_size = torch.Size(batch_size) # dimensions of episodes (vector) and agents (matrix)
         self._closed = False # has interaction with env finished
         self._generator = None # local random number generator
         self.observation_spec = tree("observation", observation_spec, self.device)
