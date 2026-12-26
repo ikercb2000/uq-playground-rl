@@ -13,7 +13,9 @@ from uqrl.core import (
 # step collector class
 
 class StepCollector(CollectorBase):
-
+    """
+    Collects the transitions of the interactions between the agent and the environment.
+    """
     def __init__(
         self,
         env: EnvBase,
