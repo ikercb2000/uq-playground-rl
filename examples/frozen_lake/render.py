@@ -52,7 +52,8 @@ def main() -> None:
         current = successor.exclude(*env.reward_keys)
     env.close()
 
-    folder = Path(__file__).parent
+    folder = Path(__file__).parent / "assets"
+    folder.mkdir(exist_ok=True)
     frames[0].save(folder / "frozen_lake.png")
     frames[0].save(
         folder / "frozen_lake.gif",

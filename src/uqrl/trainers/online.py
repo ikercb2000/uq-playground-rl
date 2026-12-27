@@ -3,6 +3,7 @@ from uqrl.core import (
     AlgorithmBase,
     CollectorBase,
     TensorTree,
+    UncertaintyBase,
 )
 
 class OnlineTrainer:
@@ -15,9 +16,12 @@ class OnlineTrainer:
         self,
         collector: CollectorBase,
         algorithm: AlgorithmBase,
+        *,
+        estimator: UncertaintyBase | None = None,
     ) -> None:
         self.collector = collector
         self.algorithm = algorithm
+        self.estimator = estimator
 
     def step(self) -> TensorTree | None:
         """Collect one batch and return optional learning metrics."""
@@ -26,7 +30,10 @@ class OnlineTrainer:
     def _update(self, batch: TensorTree) -> TensorTree | None:
         # Send the batch to the algorithm's device before learning.
         batch = batch.to(self.algorithm.device)
-        return self.algorithm.update(batch)
+        metrics = self.algorithm.update(batch)
+        if self.estimator is not None:
+            self.estimator.update(batch)
+        return metrics
 
     def train(self) -> list[TensorTree]:
         """Use the remaining frame budget and keep any reported metrics."""

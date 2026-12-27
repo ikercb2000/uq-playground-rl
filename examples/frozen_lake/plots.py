@@ -26,11 +26,11 @@ from uqrl.uncertainty.decomposition import entropy_decomposition
 from uqrl.uncertainty.estimation import DirichletTransitionEstimator
 from uqrl.uncertainty.measures import total_variation_distance
 
-OUTPUT = Path(__file__).parent / "frozen_lake_plots"
+OUTPUT = Path(__file__).parent / "assets" / "plots"
 
 
 def save(fig: Figure, name: str) -> None:
-    OUTPUT.mkdir(exist_ok=True)
+    OUTPUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUTPUT / f"{name}.png", dpi=150)
     plt.close(fig)
     print(f"Saved {name}", flush=True)
