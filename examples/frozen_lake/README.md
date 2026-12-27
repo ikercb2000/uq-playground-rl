@@ -46,7 +46,7 @@ The Python entry point returns the new run directory.
 ```python
 from uqrl.experiments import ExperimentManager
 
-folder = ExperimentManager("examples/frozen_lake/experiment.yaml").run()
+folder = ExperimentManager("examples/frozen_lake/experiment_separate.yaml").run()
 ```
 
 Each call starts a fresh CPU run. Relative output paths are resolved from the
@@ -88,16 +88,56 @@ training trajectories. The success curve uses all evaluation checkpoints.
 Arrows mark the best actions and dots indicate a four-way tie. Long episodes
 are sampled at up to 25 frames, including the first and last state.
 
-## Compare training seeds
+## Compare the two experiments
 
 ```bash
 PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --seeds 42 43 44
 ```
 
-[compare.py](compare.py) repeats each configuration on the same seeds. It skips
-individual media and plots, keeps every training history and writes a combined
-`metrics.csv` and [mean success curve](assets/plots/comparison.png) under
-`runs/comparison/`. Each row identifies the original run relative to this
-directory. The visits column counts the selected state-action pair across all
-successors. The curve averages 100 greedy evaluation episodes per seed at each
-checkpoint. Evaluation episodes reuse the same random seeds across checkpoints.
+[compare.py](compare.py) finishes all seeds for the separate experiment, then
+all seeds for the uncertainty-aware experiment. Each training run has its own
+environment, Q-table and Dirichlet posterior. The script respects each YAML's
+`output` settings. With the supplied files, the first seed produces this layout.
+
+```text
+runs/
+├── frozen_lake_separate/seed_42/
+│   ├── config.yaml, history.pt, metrics.csv
+│   ├── plots/   (seven PNGs and learning.gif)
+│   └── media/   (start.png, final.png and episode.gif)
+├── frozen_lake_uncertainty_aware/seed_42/
+│   ├── config.yaml, history.pt, metrics.csv
+│   ├── plots/
+│   └── media/
+└── comparison/<timestamp>/
+    ├── metrics.csv, final_metrics.csv
+    └── eight comparison PNGs
+```
+
+Repeating the command fills in missing individual outputs from saved histories.
+This also works for older runs that disabled rendering. Their `config.yaml`
+records the original settings. The current YAML controls which files to add.
+If settings outside `output` differ, the manager refuses to reuse that seed
+directory. Choose a new experiment `name` to train a separate variant.
+
+After both experiments finish, the script creates a new comparison folder.
+
+- `success_rate.png` and `mean_return.png` measure learned performance.
+- `mean_episode_length.png` measures how long evaluation episodes last.
+- `visits.png` measures evidence collected for the selected state-action pair.
+- `epistemic.png` measures posterior epistemic uncertainty for the selected pair.
+- `transition_tv.png` and `transition_kl.png` compare the posterior with the
+  exact FrozenLake distribution over all successors of that pair.
+- `final_performance.png` compares final success and transition error across
+  seeds.
+
+`metrics.csv` contains every checkpoint and seed. `final_metrics.csv` contains
+the final checkpoint only. The learning curves show a bootstrap band across
+seeds. Evaluation episodes reuse the same random seeds across checkpoints.
+
+## Learning-rate sweep
+
+[lr_sweep.md](lr_sweep.md) repeats the comparison with 20 seeds and five
+learning rates. It evaluates every greedy policy exactly against the true
+dynamics and explains why the result at `learning_rate: 0.5` does not
+generalise.

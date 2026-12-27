@@ -7,7 +7,7 @@ from scipy.stats import beta
 from uqrl.core import Tensor, TensorTree
 from uqrl.uncertainty.measures import credible_interval
 
-from ._common import BLUE, INK, ORANGE, TEAL, array, chart, visits_axis
+from ._common import BLUE, INK, ORANGE, TEAL, array, chart, percent, visits_axis
 
 
 def plot_uncertainty_curves(
@@ -34,7 +34,7 @@ def plot_uncertainty_curves(
             label=name.capitalize(),
         )
     visits_axis(ax)
-    ax.legend(frameon=False)
+    ax.legend()
     return ax
 
 
@@ -78,7 +78,7 @@ def plot_posterior_distributions(
     if truth is not None:
         ax.axvline(truth, color=INK, ls="--", label="True probability")
     ax.set(xlim=(0, 1), ylim=(0, None))
-    ax.legend(frameon=False)
+    ax.legend()
     return ax
 
 
@@ -106,14 +106,14 @@ def plot_credible_interval(
         array(upper[:, outcome]),
         color=TEAL,
         alpha=0.2,
-        label=f"{level:.0%} credible interval",
+        label=f"{percent(level)} credible interval",
     )
     ax.plot(x, a[:, outcome] / a.sum(axis=1), color=TEAL, lw=2, label="Posterior mean")
     if truth is not None:
         ax.axhline(truth, color=INK, ls="--", label="True probability")
     visits_axis(ax)
     ax.set_ylim(0, 1)
-    ax.legend(frameon=False)
+    ax.legend()
     return ax
 
 

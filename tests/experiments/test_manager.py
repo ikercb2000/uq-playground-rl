@@ -80,6 +80,44 @@ def test_invalid_config_fails_before_training(tmp_path, config):
     assert not (tmp_path / "runs").exists()
 
 
+def test_run_id_creates_stable_seed_directory(tmp_path, config):
+    config["output"] = {"plots": False, "gif": False, "images": False}
+    experiment = manager(tmp_path, config)
+    folder = experiment.run(run_id="seed_42")
+    assert folder == tmp_path / "runs" / config["name"] / "seed_42"
+    with pytest.raises(FileExistsError):
+        experiment.run(run_id="seed_42")
+
+
+def test_reuse_renders_missing_outputs_without_retraining(tmp_path, config, monkeypatch):
+    config["policy"] = {"name": "optimistic", "beta": 1, "bonus": "epistemic"}
+    config["output"] = {"plots": False, "gif": False, "images": False}
+    experiment = manager(tmp_path, config)
+    folder = experiment.run(run_id="seed_42")
+    original = {path: path.read_bytes() for path in folder.iterdir()}
+
+    def unexpected_training(*args):
+        pytest.fail("A matching history should not trigger training.")
+
+    monkeypatch.setattr(experiment, "_run", unexpected_training)
+    experiment.config["output"].update(plots=True, gif=True)
+    experiment.run(run_id="seed_42", reuse=True)
+    assert len(list((folder / "plots").glob("*.png"))) == 7
+    assert (folder / "plots" / "learning.gif").is_file()
+    assert (folder / "media" / "episode.gif").is_file()
+    assert not (folder / "media" / "start.png").exists()
+
+    experiment.config["output"]["images"] = True
+    experiment.run(run_id="seed_42", reuse=True)
+    assert (folder / "media" / "start.png").is_file()
+    assert (folder / "media" / "final.png").is_file()
+    assert all(path.read_bytes() == contents for path, contents in original.items())
+
+    experiment.config["policy"]["beta"] = 2
+    with pytest.raises(ValueError, match="configuration differs"):
+        experiment.run(run_id="seed_42", reuse=True)
+
+
 @pytest.mark.parametrize("bonus", ["count", "epistemic"])
 def test_optimistic_explores_once_per_unseen_action(tmp_path, config, bonus):
     # Each step ends at the time limit. No action can reach the goal in one step.

@@ -28,11 +28,11 @@ def _grid(values: Tensor, desc: Sequence[str]) -> np.ma.MaskedArray:
 def _draw(ax: Axes, grid, desc, title, norm, fmt):
     image = ax.imshow(grid, cmap="viridis", norm=norm)
     ax.set_facecolor("#e6edf2")
-    ax.set_title(title, color=INK, weight="bold", pad=10)
+    ax.set_title(title, pad=10)
     ax.set(xticks=[], yticks=[])
     ax.set_xticks(np.arange(grid.shape[1] + 1) - 0.5, minor=True)
     ax.set_yticks(np.arange(grid.shape[0] + 1) - 0.5, minor=True)
-    ax.grid(which="minor", color="white", linewidth=2)
+    ax.grid(which="minor", color="white", linewidth=2, linestyle="-", alpha=1)
     ax.tick_params(which="minor", length=0)
     ax.spines[:].set_visible(False)
     for (r, c), _ in np.ndenumerate(grid):
@@ -82,7 +82,7 @@ def plot_action_heatmaps(
     grid = _grid(values, desc)
     norm = Normalize(grid.min(), grid.max())
     fig, axes = plt.subplots(2, 2, figsize=(8, 7.5), layout="constrained")
-    fig.suptitle(title, weight="bold", color=INK, fontsize=15)
+    fig.suptitle(title, fontsize=13)
     for i, ax in enumerate(axes.flat):
         image = _draw(ax, grid[..., i], desc, actions[i], norm, fmt)
     fig.colorbar(image, ax=axes, label=label, shrink=0.8)

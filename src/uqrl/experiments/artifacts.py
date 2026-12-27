@@ -25,6 +25,12 @@ def save_rollout(
     render = getattr(env, "render", None)
     if not callable(render) or not (images or gif):
         return
+    media = folder / "media"
+    start_path, final_path = media / "start.png", media / "final.png"
+    images = images and not (start_path.exists() and final_path.exists())
+    gif = gif and not (media / "episode.gif").exists()
+    if not (images or gif):
+        return
     policy.reset()
     start = env.reset()
     try:
@@ -35,11 +41,12 @@ def save_rollout(
         return
     trajectory = env.rollout(max_steps, policy, tensordict=start)
     successors = trajectory["next"]
-    media = folder / "media"
-    media.mkdir()
+    media.mkdir(exist_ok=True)
     if images:
-        first.save(media / "start.png")
-        render(successors[-1]).save(media / "final.png")
+        if not start_path.exists():
+            first.save(start_path)
+        if not final_path.exists():
+            render(successors[-1]).save(final_path)
     if gif:
         frames = [first, *(render(step) for step in successors)]
         # Keep stationary steps visible even when two consecutive states coincide.
@@ -65,11 +72,18 @@ def save_plots(
     from uqrl.evaluation import visualization as plots
 
     charts = folder / "plots"
-    charts.mkdir()
+    charts.mkdir(exist_ok=True)
+    names = ["learning"]
+    if "alpha" in history:
+        names.extend(["actions", "states", "visits_error", "posterior", "interval", "uncertainty"])
+    if all((charts / f"{name}.png").exists() for name in names):
+        return
 
     def save(name, figure):
         try:
-            figure.savefig(charts / f"{name}.png", dpi=150)
+            path = charts / f"{name}.png"
+            if not path.exists():
+                figure.savefig(path, dpi=150)
         finally:
             plt.close(figure)
 
@@ -135,9 +149,9 @@ def save_plots(
     save("posterior", ax.figure)
     ax = plots.plot_credible_interval(counts, concentrations, outcome, truth=reference)
     ax.set_title(
-        f"Probability of transition {s} → {outcome} under action {a}", loc="left"
+        rf"Probability of transition {s} $\rightarrow$ {outcome} under action {a}", loc="left"
     )
     save("interval", ax.figure)
     ax = plots.plot_uncertainty_curves(counts, entropy_decomposition(concentrations))
-    ax.set_title(f"State {s}, action {a} • uncertainty over visits", loc="left")
+    ax.set_title(f"State {s}, action {a}: uncertainty over visits", loc="left")
     save("uncertainty", ax.figure)

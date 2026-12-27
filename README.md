@@ -43,31 +43,36 @@ $$
 | Configuración | Cómo explora durante el entrenamiento |
 | --- | --- |
 | [Componentes separados](examples/frozen_lake/experiment_separate.yaml) | Con probabilidad 0,2 elige al azar. El estimador observa las transiciones y la política solo consulta Q. |
-| [Política uncertainty-aware](examples/frozen_lake/experiment_uncertainty_aware.yaml) | Consulta el posterior Dirichlet antes de elegir y añade una bonificación epistémica a Q. |
+| [Política uncertainty-aware](examples/frozen_lake/experiment_uncertainty_aware.yaml) | Con `bonus: epistemic`, consulta el posterior Dirichlet y bonifica las acciones según la información que se espera obtener sobre los destinos. |
 | [Visitas](examples/frozen_lake/experiment_count.yaml) | Con `bonus: count`, usa $u=1/\sqrt{1+N(s,a)}$. Favorece las acciones poco probadas. |
-| [Incertidumbre epistémica](examples/frozen_lake/experiment_epistemic.yaml) | Con `bonus: epistemic`, usa la información que se espera obtener al observar el siguiente destino. |
 
-Para probar la tercera opción con el mismo hielo resbaladizo, presupuesto y semilla del ejemplo inicial, ejecuta
+Para ejecutar solo el experimento con bonificación epistémica, usa
 
 ```bash
-PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment_epistemic.yaml
+PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment_uncertainty_aware.yaml
 ```
 
 Ambas variantes optimistas requieren `uncertainty.enabled: true`. El parámetro `policy.beta` regula el peso de la exploración. Con cero se elige por Q. El ejemplo de visitas usa 0,5 y el epistémico usa 1,0 como puntos de partida, porque las dos medidas tienen escalas distintas. El segundo mide incertidumbre en nats sobre las transiciones. Una acción puede seguir siendo resbaladiza aunque ya conozcamos bien sus probabilidades.
 
 La bonificación solo interviene al elegir la acción durante el entrenamiento. Q-learning aprende con la recompensa del entorno. Las evaluaciones y los GIF muestran la política greedy sobre Q. Así puedes medir qué ha aprendido el agente cuando deja de explorar.
 
-Para comparar las tres políticas con las mismas semillas, ejecuta
+## Generar los gráficos individuales y la comparación
+
+Desde la raíz, un solo comando ejecuta los dos experimentos principales con las mismas semillas.
 
 ```bash
 PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --seeds 42 43 44
 ```
 
-Se entrenan nueve agentes desde cero. En `examples/frozen_lake/runs/comparison/` encontrarás la curva de éxito medio en `comparison.png` y los datos de cada semilla y evaluación en `metrics.csv`. La columna `visits` cuenta las veces que se pidió la acción seleccionada en la casilla de origen, independientemente del destino.
+1. **ε-greedy con UQ independiente.** Cada semilla tiene su propia tabla Q y su propio posterior en `runs/frozen_lake_separate/seed_<semilla>/`.
+2. **Exploración con UQ.** Se repite el proceso en `runs/frozen_lake_uncertainty_aware/seed_<semilla>/`. En ambas carpetas, cada semilla incluye sus siete gráficos y `learning.gif` en `plots/`, además de imágenes y `episode.gif` en `media/`, según el bloque `output` de su YAML.
+3. **Comparación.** Una vez listas las seis ejecuciones, `runs/comparison/<fecha-hora>/` reúne las curvas con bandas bootstrap y los resultados finales. `metrics.csv` conserva cada evaluación por semilla y `final_metrics.csv` resume la última. Las rutas parten de `examples/frozen_lake/`.
 
-![Éxito medio de las tres políticas durante el entrenamiento en FrozenLake](examples/frozen_lake/assets/plots/comparison.png)
+Si ya existe una ejecución compatible, el programa usa `history.pt` para completar los gráficos y GIF que falten. Puedes activar salidas en el YAML y repetir el comando sin volver a entrenar. Si cambias parámetros como `beta` o el presupuesto, usa otro `name` en el YAML para guardar el nuevo experimento por separado.
 
-En esta ejecución, la política por visitas obtuvo el mayor éxito medio en las 50 evaluaciones posteriores al inicio (59,8 %), mientras que ε-greedy terminó con el mayor éxito en la última evaluación (52,7 %). Con solo tres semillas, conviene mirar la curva completa y la variación entre ejecuciones antes de sacar conclusiones.
+![Comparación de las políticas durante el entrenamiento en FrozenLake](examples/frozen_lake/assets/plots/comparison.png)
+
+La curva muestra el éxito de la política greedy en cada evaluación. Con solo tres semillas, conviene mirar también los resultados individuales antes de sacar conclusiones.
 
 ## Usarlo desde Python
 
@@ -79,7 +84,7 @@ import torch
 from uqrl.experiments import ExperimentManager
 from uqrl.uncertainty.decomposition import entropy_decomposition
 
-folder = ExperimentManager("examples/frozen_lake/experiment.yaml").run()
+folder = ExperimentManager("examples/frozen_lake/experiment_separate.yaml").run()
 history = torch.load(folder / "history.pt", weights_only=True)
 
 alpha = history["alpha"][-1, 0, 1]  # Last checkpoint, state 0, action down

@@ -5,7 +5,7 @@ from matplotlib.axes import Axes
 
 from uqrl.core import Tensor
 
-from ._common import BLUE, array, chart
+from ._common import BLUE, array, chart, percent
 
 
 def plot_learning_curve(
@@ -46,8 +46,8 @@ def plot_learning_curve(
             upper,
             color=color,
             alpha=0.15,
-            label=f"{confidence:.0%} bootstrap CI ({n} runs)",
+            label=f"{percent(confidence)} bootstrap CI ({n} runs)",
         )
     ax.plot(x, mean, "o-", color=color, lw=2, ms=4, label=label)
-    ax.legend(frameon=False)
+    ax.legend()
     return ax

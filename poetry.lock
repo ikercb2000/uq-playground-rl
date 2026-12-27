@@ -2704,6 +2704,25 @@ doc = ["myst-parser", "numpydoc", "pydata-sphinx-theme (>=0.15.2)", "sphinx"]
 test = ["pathos (>=0.3.2)", "pytest", "pytest-cov"]
 
 [[package]]
+name = "scienceplots"
+version = "2.2.2"
+description = "Format Matplotlib for scientific plotting"
+optional = false
+python-versions = ">=3.8"
+groups = ["main"]
+files = [
+    {file = "scienceplots-2.2.2-py3-none-any.whl", hash = "sha256:f63d04e6ec11fe2036ec120feb6c2f1d84b7c38e96cc7edcde7208064653af98"},
+    {file = "scienceplots-2.2.2.tar.gz", hash = "sha256:d46ce7170b4160265c777a48f73a0db1fdff8460f59a0ded0e364acb139ab115"},
+]
+
+[package.dependencies]
+matplotlib = "*"
+
+[package.extras]
+all = ["SciencePlots[test]"]
+test = ["numpy", "pytest"]
+
+[[package]]
 name = "scipy"
 version = "1.18.1"
 description = "Fundamental algorithms for scientific computing in Python"
@@ -3273,4 +3292,4 @@ dev = ["pytest", "setuptools"]
 [metadata]
 lock-version = "2.1"
 python-versions = "<4.0,>=3.13"
-content-hash = "69ef675dea66a953492989bd20be031fb544b0b0982ed255609e7fc6c5b8434d"
+content-hash = "6c2338e009e6ac0f62a03a7a51b5d206a2fc4cb20b5125d5078612d9d3bea2fc"

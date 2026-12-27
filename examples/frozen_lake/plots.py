@@ -136,7 +136,7 @@ def spatial_plots() -> None:
     error = total_variation_distance(truth, alpha / alpha.sum(-1, keepdim=True))
 
     fig, axes = plt.subplots(2, 2, figsize=(10, 8), layout="constrained")
-    fig.suptitle("Slippery lake  /  3,000 random steps", weight="bold", fontsize=15)
+    fig.suptitle("Slippery lake, 3,000 random steps", fontsize=13)
     for ax, (values, title, unit, fmt) in zip(
         axes.flat,
         [
@@ -176,6 +176,6 @@ if __name__ == "__main__":
         frames, runs, ylabel="Success rate", label="Greedy evaluation", show_runs=True
     )
     ax.set_title("Q-learning on deterministic ice", loc="left")
-    ax.legend(loc="upper left", bbox_to_anchor=(0, 1.02), frameon=False, ncols=2)
+    ax.legend(loc="upper left", ncols=2)
     ax.set_ylim(-0.03, 1.16)
     save(ax.figure, "01_learning")

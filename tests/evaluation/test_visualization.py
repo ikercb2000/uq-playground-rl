@@ -77,3 +77,14 @@ def test_scatter_preserves_pairs_and_colors():
     np.testing.assert_allclose(points.get_array(), error.flatten())
     with pytest.raises(ValueError):
         plot_visits_uncertainty_error(visits, error[0], error)
+
+
+def test_science_style_and_latex_safe_percent():
+    from uqrl.evaluation.visualization._common import percent
+
+    assert plt.rcParams["xtick.direction"] == "in"
+    assert plt.rcParams["axes.grid"]
+    with plt.rc_context({"text.usetex": True}):
+        assert percent(0.95) == r"95\%"
+    with plt.rc_context({"text.usetex": False}):
+        assert percent(0.95) == "95%"

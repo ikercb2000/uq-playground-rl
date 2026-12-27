@@ -42,29 +42,61 @@ class ExperimentManager:
         self.path = Path(yaml_path).resolve()
         self.config = load_config(self.path)
 
-    def run(self) -> Path:
-        """Train fresh components, evaluate periodically and return the run folder."""
+    def run(self, *, run_id: str | None = None, reuse: bool = False) -> Path:
+        """Run an experiment and save the requested figures and media.
+
+        Parameters
+        ----------
+        run_id : str, optional
+            Stable directory name for orchestration, such as ``"seed_42"``.
+            When omitted, a timestamped directory is created.
+        reuse : bool, optional
+            Allow a matching saved history to supply missing figures and
+            media. By default an existing directory raises FileExistsError.
+        """
         cfg = self.config
+        if run_id is None:
+            run_id = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        elif (
+            not isinstance(run_id, str)
+            or run_id in ("", ".", "..")
+            or Path(run_id).name != run_id
+        ):
+            raise ValueError("run_id must be a non-empty directory name.")
+        folder = self.path.parent / cfg["output_dir"] / cfg["name"] / run_id
+        cached = folder.exists()
+        if cached:
+            if not reuse:
+                raise FileExistsError(f"Run directory already exists: {folder}")
+            saved = load_config(folder / "config.yaml")
+            # Output switches may change after training, for example to add GIFs.
+            if any(saved[key] != cfg[key] for key in cfg if key != "output"):
+                raise ValueError(f"Saved configuration differs from requested run: {folder}")
+
         params = dict(cfg["environment"])
         params.pop("name")
         env = FrozenLakeEnv(**params)
         test_env = FrozenLakeEnv(**params)
         try:
-            root = self.path.parent / cfg["output_dir"] / cfg["name"]
-            folder = root / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            folder.mkdir(parents=True)
-            (folder / "config.yaml").write_text(
-                yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8"
-            )
             with torch.random.fork_rng(devices=[]):
-                torch.default_generator.manual_seed(cfg["seed"])
-                self._run(folder, env, test_env)
+                if cached:
+                    history = torch.load(folder / "history.pt", weights_only=True)
+                else:
+                    folder.mkdir(parents=True)
+                    (folder / "config.yaml").write_text(
+                        yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8"
+                    )
+                    torch.default_generator.manual_seed(cfg["seed"])
+                    history = self._run(folder, env, test_env)
+                self._save_outputs(folder, test_env, history)
             return folder
         finally:
             env.close()
             test_env.close()
 
-    def _run(self, folder: Path, env: FrozenLakeEnv, test_env: FrozenLakeEnv) -> None:
+    def _run(
+        self, folder: Path, env: FrozenLakeEnv, test_env: FrozenLakeEnv
+    ) -> dict[str, torch.Tensor]:
         cfg = self.config
         training, evaluation = cfg["training"], cfg["evaluation"]
         uq = cfg["uncertainty"]
@@ -149,12 +181,21 @@ class ExperimentManager:
         if posteriors:
             history["alpha"] = torch.stack(posteriors)
         torch.save(history, folder / "history.pt")
+        return history
 
+    def _save_outputs(
+        self, folder: Path, test_env: FrozenLakeEnv, history: dict[str, torch.Tensor]
+    ) -> None:
+        """Render both fresh and cached runs from the same Q snapshots."""
+        cfg = self.config
         output = cfg["output"]
         if output["plots"]:
-            save_plots(folder, env, history, uq)
-            if output["gif"]:
+            save_plots(folder, test_env, history, cfg["uncertainty"])
+            if output["gif"] and not (folder / "plots" / "learning.gif").exists():
                 save_learning_gif(folder, test_env, history, cfg["seed"] + 3)
+        if not (output["images"] or output["gif"]):
+            return
+        greedy = EpsilonGreedyPolicy(history["q_table"][-1], test_env.action_spec, epsilon=0)
         test_env.set_seed(cfg["seed"] + 2)
         torch.default_generator.manual_seed(cfg["seed"] + 2)
         save_rollout(

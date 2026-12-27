@@ -1,6 +1,6 @@
 # Guía de implementación de uqrl
 
-[Volver al inicio](../README.md) · [Ejemplo completo](../examples/frozen_lake/README.md) · [Contratos del núcleo](../tests/core/test_interfaces.py)
+[Volver al inicio](../README.md) · [Ejemplo completo](../examples/frozen_lake/README.md) · [Contratos del núcleo](../tests/core/test_interfaces.py) · [Interpretación de resultados](resultados_frozen_lake.md)
 
 Esta guía sigue una transición desde la decisión hasta la evaluación. Si ya sabes qué quieres sustituir, entra directamente por la pregunta de la primera columna.
 
@@ -302,8 +302,16 @@ TV es la mitad de la distancia L1 y está entre 0 y 1. KL es direccional y se ex
 1. `load_config` usa `yaml.safe_load`, valida campos y nombres admitidos y completa opciones de salida. `ExperimentManager(path)` lee el archivo al construirse. Si editas el YAML, crea otra instancia.
 2. `run()` crea un directorio con fecha y hora y dos entornos. Una llamada nueva empieza de cero. El entorno de evaluación y la política greedy comparten la configuración y la tabla aprendida, respectivamente, con sus equivalentes de entrenamiento.
 3. `_run()` evalúa en el paso cero, en cada intervalo y al agotar el presupuesto, aunque quede un tramo corto. El manager ejecuta `trainer.step()` para poder intercalar evaluaciones. El entorno usa un generador local. Los desempates de la política usan el generador de PyTorch. El manager aísla ese generador durante las evaluaciones y reutiliza sus semillas para comparar políticas.
-4. En cada evaluación guarda métricas agregadas y copias de Q y, si procede, de `alpha`. Con `K` evaluaciones, `history.pt` contiene un diccionario de tensores con `q_table[K, S, A]` y opcionalmente `alpha[K, S, A, S]`. Calcula `K = 1 + ceil(total_frames / every_frames)` contando la evaluación inicial. El CSV describe la pareja y el destino seleccionados en el YAML. El historial sirve para análisis y reproducciones. Reanudar exactamente una ejecución exigiría además recuperar el collector y los generadores, entre otros estados.
-5. El manager descarta las métricas TD de cada paso y los retornos individuales tras agregarlos. Para estudiar errores TD guarda el retorno de `trainer.step()`. Para calcular intervalos sobre episodios conserva `results` antes de resumirlos. Para conocer el riesgo entre entrenamientos usa varias semillas independientes.
+4. En cada evaluación guarda métricas agregadas y copias de Q y, si procede, de `alpha`. Con `K` evaluaciones, `history.pt` contiene un diccionario de tensores con `q_table[K, S, A]` y opcionalmente `alpha[K, S, A, S]`. Calcula `K = 1 + ceil(total_frames / every_frames)` contando la evaluación inicial. El CSV describe la pareja y el destino seleccionados en el YAML. El historial sirve para análisis y reproducciones. `ExperimentManager.run(run_id="seed_42")` permite a un orquestador guardar una ejecución en un nombre estable. Reanudar exactamente una ejecución exigiría además recuperar el collector y los generadores, entre otros estados.
+5. El manager descarta las métricas TD de cada paso y los retornos individuales tras agregarlos. Para estudiar errores TD guarda el retorno de `trainer.step()`. Para calcular intervalos sobre episodios conserva `results` antes de resumirlos. Para conocer el riesgo entre entrenamientos usa varias semillas independientes. `examples/frozen_lake/compare.py` ejecuta las dos configuraciones principales con semillas compartidas y calcula curvas de rendimiento, visitas, incertidumbre epistémica, error TV, error KL y un resumen final.
+
+### Separar entrenamiento, visualización y comparación
+
+[`compare.py`](../examples/frozen_lake/compare.py) llama a `manager.run(run_id="seed_42", reuse=True)` para cada combinación de experimento y semilla. Primero completa las salidas individuales de ambas políticas y después lee los historiales para dibujar las curvas conjuntas. Cada fila de la matriz `[semillas, evaluaciones]` representa un entrenamiento independiente.
+
+El manager obtiene el historial de `_run()` en una ejecución nueva o de `history.pt` en una ejecución guardada. Para reutilizarlo comprueba que coincidan todos los campos salvo `output`. En ambos casos `_save_outputs()` usa los mismos datos para generar los archivos que faltan. Los gráficos de UQ leen las concentraciones guardadas, `learning.gif` reproduce varias tablas Q y `episode.gif` usa la última. Las reproducciones usan semillas propias y conservan intactos el historial, las métricas y la configuración original.
+
+Si modificas el código de aprendizaje sin cambiar el YAML, el programa no puede detectar ese cambio al comparar configuraciones. Usa un nuevo nombre de experimento para entrenar de nuevo. Por defecto, `run()` sin identificador sigue creando una carpeta con fecha y hora.
 
 ### Añadir una figura
 
