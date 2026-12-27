@@ -1,0 +1,37 @@
+name: frozen_lake_epistemic
+seed: 42
+output_dir: runs  # Relative to this YAML file.
+
+environment:
+  name: frozen_lake
+  desc: ["SFFF", "FHFH", "FFFH", "HFFG"]
+  is_slippery: true
+  max_steps: 100
+
+algorithm:
+  name: tabular_q_learning
+  learning_rate: 0.5
+  gamma: 0.99
+
+policy:
+  name: optimistic
+  bonus: epistemic
+  beta: 1.0
+
+training:
+  total_frames: 50000
+
+evaluation:
+  every_frames: 1000
+  episodes: 100
+
+uncertainty:
+  name: dirichlet
+  enabled: true
+  prior: 1.0
+  transition: [0, 1, 4]  # State, requested action, outcome to track.
+
+output:
+  plots: true
+  images: true
+  gif: true

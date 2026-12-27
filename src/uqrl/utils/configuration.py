@@ -32,6 +32,9 @@ def load_config(path: Path) -> dict:
         section = config[key]
         if not isinstance(section, dict):
             raise TypeError(f"Expected a mapping for {key}.")
+        if key == "policy" and section.get("name") == "optimistic":
+            fields = {"name", "beta", "bonus"}
+            section.setdefault("bonus", "count")
         if key == "output":
             for field in fields:
                 section.setdefault(field, True)
@@ -60,7 +63,6 @@ def load_config(path: Path) -> dict:
     for key, supported in (
         ("environment", "frozen_lake"),
         ("algorithm", "tabular_q_learning"),
-        ("policy", "epsilon_greedy"),
         ("uncertainty", "dirichlet"),
     ):
         if config[key].get("name", supported) != supported:
@@ -68,6 +70,14 @@ def load_config(path: Path) -> dict:
     for flag in (env["is_slippery"], uq["enabled"], *config["output"].values()):
         if not isinstance(flag, bool):
             raise TypeError("Use YAML booleans for switches.")
+    policy = config["policy"]
+    if policy["name"] == "optimistic":
+        if not uq["enabled"]:
+            raise ValueError("The optimistic policy requires uncertainty.enabled.")
+        if policy["bonus"] not in ("count", "epistemic"):
+            raise ValueError("Expected a count or epistemic bonus.")
+    elif policy["name"] != "epsilon_greedy":
+        raise ValueError("Expected epsilon_greedy or optimistic policy.")
     for key, value in {
         "max_steps": env["max_steps"],
         **config["training"],
@@ -78,7 +88,8 @@ def load_config(path: Path) -> dict:
     for key, value in (
         ("learning_rate", config["algorithm"]["learning_rate"]),
         ("gamma", config["algorithm"]["gamma"]),
-        ("epsilon", config["policy"]["epsilon"]),
+        ("epsilon", policy.get("epsilon", 0)),
+        ("beta", policy.get("beta", 0)),
         ("prior", uq.get("prior", 1)),
     ):
         if type(value) not in (int, float) or not isfinite(value) or value < 0:
@@ -86,7 +97,7 @@ def load_config(path: Path) -> dict:
         if (
             key in ("learning_rate", "prior")
             and value == 0
-            or key != "prior"
+            or key in ("learning_rate", "gamma", "epsilon")
             and value > 1
         ):
             raise ValueError(f"Invalid {key}.")

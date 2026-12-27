@@ -80,6 +80,35 @@ def test_invalid_config_fails_before_training(tmp_path, config):
     assert not (tmp_path / "runs").exists()
 
 
+@pytest.mark.parametrize("bonus", ["count", "epistemic"])
+def test_optimistic_explores_once_per_unseen_action(tmp_path, config, bonus):
+    # Each step ends at the time limit. No action can reach the goal in one step.
+    config["environment"]["max_steps"] = 1
+    config["training"]["total_frames"] = 4
+    config["policy"] = {"name": "optimistic", "beta": 2, "bonus": bonus}
+    config["output"] = {"plots": False, "gif": False, "images": False}
+    folder = manager(tmp_path, config).run()
+    history = torch.load(folder / "history.pt", weights_only=True)
+    visits = (history["alpha"][-1] - config["uncertainty"]["prior"]).sum(-1)
+    assert visits[0].tolist() == [1, 1, 1, 1]
+    assert visits.sum() == 4
+    assert not history["q_table"].any()
+
+
+@pytest.mark.parametrize("extra", [{"beta": -1}, {"bonus": "total"}, {"epsilon": 0.1}])
+def test_invalid_optimistic_settings(tmp_path, config, extra):
+    config["policy"] = {"name": "optimistic", "beta": 1, **extra}
+    with pytest.raises(ValueError):
+        manager(tmp_path, config)
+
+
+def test_optimistic_requires_posterior(tmp_path, config):
+    config["policy"] = {"name": "optimistic", "beta": 1}
+    config.pop("uncertainty")
+    with pytest.raises(ValueError, match="uncertainty"):
+        manager(tmp_path, config)
+
+
 def test_optional_rendering(tmp_path):
     save_rollout(tmp_path, object(), None, 10, images=True, gif=True)
     assert not (tmp_path / "media").exists()

@@ -19,6 +19,7 @@ from uqrl.evaluation.metrics import (
     truncation_rate,
 )
 from uqrl.policies.epsilon_greedy import EpsilonGreedyPolicy
+from uqrl.policies.optimistic import OptimisticPolicy
 from uqrl.trainers.online import OnlineTrainer
 from uqrl.uncertainty.decomposition import entropy_decomposition
 from uqrl.uncertainty.estimation import DirichletTransitionEstimator
@@ -81,17 +82,28 @@ class ExperimentManager:
             learning_rate=cfg["algorithm"]["learning_rate"],
             gamma=cfg["algorithm"]["gamma"],
         )
-        policy = EpsilonGreedyPolicy(
-            learner.q_table, env.action_spec, cfg["policy"]["epsilon"]
-        )
-        greedy = EpsilonGreedyPolicy(learner.q_table, test_env.action_spec, epsilon=0)
-        collector = StepCollector(env, policy, total_frames=training["total_frames"])
-        collector.set_seed(cfg["seed"])
         estimator = (
             DirichletTransitionEstimator(states, 4, prior=uq["prior"])
             if uq["enabled"]
             else None
         )
+        settings = cfg["policy"]
+        if settings["name"] == "optimistic":
+            policy = OptimisticPolicy(
+                learner.q_table,
+                env.action_spec,
+                estimator,
+                beta=settings["beta"],
+                bonus=settings["bonus"],
+            )
+        else:
+            policy = EpsilonGreedyPolicy(
+                learner.q_table, env.action_spec, settings["epsilon"]
+            )
+        # Evaluate what Q has learned without the training exploration bonus.
+        greedy = EpsilonGreedyPolicy(learner.q_table, test_env.action_spec, epsilon=0)
+        collector = StepCollector(env, policy, total_frames=training["total_frames"])
+        collector.set_seed(cfg["seed"])
         trainer = OnlineTrainer(collector, learner, estimator=estimator)
         evaluator = Evaluator(test_env, greedy, max_steps=test_env.max_steps)
 

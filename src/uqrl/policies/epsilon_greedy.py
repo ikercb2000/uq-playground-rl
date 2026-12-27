@@ -4,13 +4,14 @@ from torch.distributions import Categorical
 
 # import modules
 from uqrl.core import (
-    ProbabilisticPolicyBase,
-    TensorSpec,
     CompositeSpec,
-    TensorTree,
     NestedKey,
+    ProbabilisticPolicyBase,
     Tensor,
+    TensorSpec,
+    TensorTree,
 )
+
 
 class EpsilonGreedyPolicy(ProbabilisticPolicyBase):
     """
@@ -62,11 +63,15 @@ class EpsilonGreedyPolicy(ProbabilisticPolicyBase):
         self.epsilon = epsilon
         self.observation_key = observation_key
 
+    def _scores(self, states: Tensor) -> Tensor:
+        """Return one score per available action for each observation."""
+        return self.q_table[states]
+
     def get_distribution(
         self,
         tensordict: TensorTree,
     ) -> Categorical:
-        """Split exploitation equally among actions tied for the highest Q-value."""
+        """Split exploitation equally among actions tied for the highest score."""
         states = tensordict[self.observation_key]  # states from different episodes
         if states.dtype != torch.long:
             raise TypeError("states values must be Long.")
@@ -79,11 +84,11 @@ class EpsilonGreedyPolicy(ProbabilisticPolicyBase):
         if states.shape != tensordict.batch_size:
             raise ValueError("states must coincide with batch size.")
 
-        q_values_observed = self.q_table[states]  # get q_values from observed state
-        max_values = torch.amax(q_values_observed, dim=-1, keepdim=True)  # get max values
-        greedy_a_mask = q_values_observed == max_values
+        scores = self._scores(states)
+        max_values = torch.amax(scores, dim=-1, keepdim=True)
+        greedy_a_mask = scores == max_values
         greedy_a_count = greedy_a_mask.sum(dim=-1, keepdim=True)
-        greedy_a_probs = greedy_a_mask.to(q_values_observed.dtype) / greedy_a_count
+        greedy_a_probs = greedy_a_mask.to(scores.dtype) / greedy_a_count
         action_probs = (
             (1 - self.epsilon) * greedy_a_probs + self.epsilon / self.n_actions
         )
