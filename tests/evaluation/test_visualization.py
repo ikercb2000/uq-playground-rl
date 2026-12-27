@@ -1,0 +1,79 @@
+"""Check the numbers and axes behind the evaluation figures."""
+
+import matplotlib
+import numpy as np
+import pytest
+import torch
+
+matplotlib.use("Agg")
+from matplotlib import pyplot as plt
+
+from uqrl.evaluation.visualization import (
+    plot_action_heatmaps,
+    plot_credible_interval,
+    plot_learning_curve,
+    plot_posterior_distributions,
+    plot_state_heatmap,
+    plot_uncertainty_curves,
+    plot_visits_uncertainty_error,
+)
+from uqrl.uncertainty.decomposition import entropy_decomposition
+
+
+@pytest.fixture(autouse=True)
+def close_figures():
+    yield
+    plt.close("all")
+
+
+def test_curve_uses_independent_runs_and_bounded_band():
+    x = torch.arange(3)
+    y = torch.tensor([[0.0, 1.0, 1.0], [0.0, 0.0, 1.0]])
+    ax = plot_learning_curve(x, y)
+    np.testing.assert_allclose(ax.lines[0].get_ydata(), [0.0, 0.5, 1.0])
+    band = ax.collections[0].get_paths()[0].vertices[:, 1]
+    assert band.min() == 0 and band.max() == 1
+    assert plot_learning_curve(x, y[0], ax=ax) is ax
+    assert len(ax.collections) == 1
+
+
+def test_posterior_and_uncertainty():
+    x = torch.tensor([0, 10])
+    alpha = torch.tensor([[1.0, 1.0], [3.0, 9.0]])
+    parts = entropy_decomposition(alpha)
+    curves = plot_uncertainty_curves(x, parts)
+    for line, name in zip(
+        curves.lines, ("total", "aleatoric", "epistemic"), strict=True
+    ):
+        np.testing.assert_allclose(line.get_ydata(), parts[name])
+    density = plot_posterior_distributions(x, alpha, 0, truth=0.25)
+    np.testing.assert_allclose(density.lines[0].get_ydata(), 1.0)
+    interval = plot_credible_interval(x, alpha, 0, truth=0.25)
+    np.testing.assert_allclose(interval.lines[0].get_ydata(), [0.5, 0.25])
+    assert len(interval.collections) == 1
+    assert interval.get_xscale() == "symlog"
+
+
+def test_terminal_cells_do_not_affect_shared_scale():
+    desc = ("SFH", "FFG")
+    values = torch.arange(24.0).reshape(6, 4)
+    state = plot_state_heatmap(values.sum(-1), desc)
+    assert state.images[0].get_array().mask.tolist() == [
+        [False, False, True],
+        [False, False, True],
+    ]
+    fig = plot_action_heatmaps(values, desc)
+    for i, ax in enumerate(fig.axes[:4]):
+        assert ax.images[0].get_clim() == (0, 19)
+        assert ax.images[0].get_array()[1, 1] == 16 + i
+
+
+def test_scatter_preserves_pairs_and_colors():
+    visits = torch.tensor([[0, 1], [2, 20]])
+    error = torch.tensor([[1.0, 0.5], [0.3, 0.1]])
+    ax = plot_visits_uncertainty_error(visits, error / 2, error)
+    points = ax.collections[0]
+    np.testing.assert_allclose(points.get_offsets()[:, 0], visits.flatten())
+    np.testing.assert_allclose(points.get_array(), error.flatten())
+    with pytest.raises(ValueError):
+        plot_visits_uncertainty_error(visits, error[0], error)
