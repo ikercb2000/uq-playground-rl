@@ -10,7 +10,7 @@ environment:
 
 algorithm:
   name: tabular_q_learning
-  learning_rate: [0.01, 0.05, 0.1, 0.2, 0.5]
+  learning_rate: [0.05, 0.1, 0.2]
   gamma: 0.99
 
 # Each policy has its own parameters. Only values within one entry are crossed.
@@ -20,7 +20,7 @@ policy:
 
   - name: optimistic
     bonus: epistemic
-    beta: [0.5, 1, 2]
+    beta: [0.5, 1, 2.5]
     epsilon: [0.05, 0.1, 0.2]
 
 #  - name: optimistic

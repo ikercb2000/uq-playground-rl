@@ -5,7 +5,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
-import yaml
 from filelock import SoftFileLock
 
 from uqrl.algorithms.model_free.value_based.q_learning import TabularQLearning
@@ -24,7 +23,7 @@ from uqrl.policies.optimistic import OptimisticPolicy
 from uqrl.trainers.online import OnlineTrainer
 from uqrl.uncertainty.decomposition import entropy_decomposition
 from uqrl.uncertainty.estimation import DirichletTransitionEstimator
-from uqrl.utils.configuration import load_config, validate_config
+from uqrl.utils.configuration import validate_config
 
 from . import results
 from .artifacts import save_mean_plots, save_plots, save_rollout
@@ -39,10 +38,16 @@ class ExperimentManager:
     ----------
     yaml_path : str or Path
         Configuration file. Relative output paths resolve from its directory.
+    execution : str, optional
+        Folder of this execution inside output_dir. Defaults to the current time.
+        Managers from one plan share it.
     """
 
-    def __init__(self, yaml_path: str | Path, *, config: dict | None = None) -> None:
+    def __init__(
+        self, yaml_path: str | Path, *, config: dict | None = None, execution: str | None = None
+    ) -> None:
         self.path = Path(yaml_path).resolve()
+        self.execution = execution or results.execution_name()
         if config is None:
             configs = load_plan(self.path)
             if len(configs) != 1:
@@ -54,66 +59,58 @@ class ExperimentManager:
     def plan(cls, yaml_path: str | Path, **overrides) -> list["ExperimentManager"]:
         """Build one independent manager per distinct configuration and seed."""
         configs = load_plan(Path(yaml_path), **overrides)
-        return [cls(yaml_path, config=cfg) for cfg in configs]
+        execution = results.execution_name()
+        return [cls(yaml_path, config=cfg, execution=execution) for cfg in configs]
+
+    @property
+    def root(self) -> Path:
+        """Folder of this execution, holding per_config/, results.csv and comparison/."""
+        return (self.path.parent / self.config["output_dir"]).resolve() / self.execution
 
     def run(
-        self, *, run_id: str | None = None, reuse: bool = False,
-        on_checkpoint: Callable[[int], None] | None = None,
-        defer_mean: bool = False,
+        self, *, on_checkpoint: Callable[[int], None] | None = None, defer_mean: bool = False,
     ) -> Path:
-        """Run an experiment and save the requested figures and media.
+        """Train or reuse one seed, save the requested figures and return its history file.
+
+        A run already in this execution is reused. One from an earlier execution in
+        output_dir is hard-linked instead of retrained.
 
         Parameters
         ----------
-        run_id : str, optional
-            Explicit legacy directory under the YAML name. By default, use
-            the effective configuration and seed and reuse existing results.
-        reuse : bool, optional
-            Allow reuse also when supplying an explicit run_id.
         on_checkpoint : callable, optional
             Report training frames after each evaluation on a fresh run.
         defer_mean : bool, optional
             Let run_plan render once after all requested seeds have finished.
         """
         cfg = validate_config(self.config)
-        if run_id is not None and (
-            not isinstance(run_id, str)
-            or run_id in ("", ".", "..")
-            or Path(run_id).name != run_id
-        ):
-            raise ValueError("run_id must be a non-empty directory name.")
-        root = (self.path.parent / cfg["output_dir"]).resolve()
+        root = self.root
         root.mkdir(parents=True, exist_ok=True)
-        canonical = results.run_folder(root, cfg)
+        folder = results.config_folder(root, cfg)
         with SoftFileLock(root / f".running-{results.config_id(cfg)}_{cfg['seed']}.lock"):
-            indexed = results.indexed_folder(root, cfg)
-            if run_id is None:
-                folder = indexed or canonical
-                reuse = True
-            else:
-                folder = root / cfg["name"] / run_id
-            registered = indexed == folder and (canonical.parent / "metrics.csv").is_file()
-            self._execute(root, folder, reuse, registered, on_checkpoint)
+            indexed = results.indexed_run(root, cfg)
+            if indexed is None:
+                results.link_previous(root, cfg)
+            path = indexed or results.run_file(root, cfg)
+            registered = indexed is not None and (folder / "metrics.csv").is_file()
+            self._execute(root, path, registered, on_checkpoint)
         if cfg["output"]["plots"] == "mean" and not defer_mean:
-            save_mean_plots(canonical.parent, {cfg["seed"]: folder}, cfg)
-        return folder
+            save_mean_plots(folder, {cfg["seed"]: path}, cfg)
+        return path
 
-    def _execute(self, root: Path, folder: Path, reuse: bool, indexed: bool, on_checkpoint) -> Path:
+    def _execute(self, root: Path, path: Path, registered: bool, on_checkpoint) -> Path:
         cfg = self.config
-        cached = folder.exists()
+        folder = path.parent
+        cached = path.exists()
         if cached:
-            if not reuse:
-                raise FileExistsError(f"Run directory already exists: {folder}")
-            required = ("config.yaml", "history.pt")
-            if not all((folder / f).is_file() for f in required):
-                raise ValueError(f"Incomplete run directory: {folder}")
-            saved = load_config(folder / "config.yaml")
+            # A history linked from an earlier execution arrives without config.yaml.
+            results.save_config(folder, cfg)
+            saved = results.load_run_config(path)
             if saved["seed"] != cfg["seed"] or results.config_id(saved) != results.config_id(cfg):
-                raise ValueError(f"Saved configuration differs from requested run: {folder}")
+                raise ValueError(f"Saved configuration differs from requested run: {path}")
             output = cfg["output"]
-            if indexed and not output["gif"] and output["plots"] in ("mean", False):
+            if registered and not output["gif"] and output["plots"] in ("mean", False):
                 # The configuration renderer loads histories only on a cache miss.
-                return folder
+                return path
 
         params = dict(cfg["environment"])
         params.pop("name")
@@ -122,22 +119,18 @@ class ExperimentManager:
         try:
             with torch.random.fork_rng(devices=[]):
                 if cached:
-                    history = torch.load(folder / "history.pt", weights_only=True)
+                    history = torch.load(path, weights_only=True)
                 else:
                     # Publish only complete runs. An interrupted sweep can retry this seed.
-                    folder.parent.mkdir(parents=True, exist_ok=True)
-                    with TemporaryDirectory(dir=folder.parent, prefix=".training-") as temp:
-                        staging = Path(temp)
-                        (staging / "config.yaml").write_text(
-                            yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8"
-                        )
+                    results.save_config(folder, cfg)
+                    with TemporaryDirectory(dir=folder, prefix=".training-") as temp:
                         torch.default_generator.manual_seed(cfg["seed"])
-                        history = self._run(staging, env, test_env, on_checkpoint)
-                        staging.rename(folder)
-                if not cached or not indexed:
-                    results.register(root, folder, saved if cached else cfg, history)
+                        history = self._run(Path(temp), env, test_env, on_checkpoint)
+                        (Path(temp) / "history.pt").rename(path)
+                if not cached or not registered:
+                    results.register(root, path, saved if cached else cfg, history)
                 self._save_outputs(folder, test_env, history)
-            return folder
+            return path
         finally:
             env.close()
             test_env.close()
@@ -241,13 +234,15 @@ class ExperimentManager:
         """Render both fresh and cached runs from the same Q snapshots."""
         cfg = self.config
         output = cfg["output"]
+        seed = cfg["seed"]
         if output["plots"] in (True, "per_seed"):
-            save_plots(folder / "plots", test_env, [history], cfg["uncertainty"])
-            if output["gif"] and not (folder / "plots" / "learning.gif").exists():
-                save_learning_gif(folder, test_env, history, cfg["seed"] + 3)
+            charts = folder / f"plots-seed-{seed}"
+            save_plots(charts, test_env, [history], cfg["uncertainty"])
+            if output["gif"] and not (charts / "learning.gif").exists():
+                save_learning_gif(charts / "learning.gif", test_env, history, seed + 3)
         if not output["gif"]:
             return
         greedy = EpsilonGreedyPolicy(history["q_table"][-1], test_env.action_spec, epsilon=0)
-        test_env.set_seed(cfg["seed"] + 2)
-        torch.default_generator.manual_seed(cfg["seed"] + 2)
-        save_rollout(folder, test_env, greedy, test_env.max_steps)
+        test_env.set_seed(seed + 2)
+        torch.default_generator.manual_seed(seed + 2)
+        save_rollout(folder / f"media-seed-{seed}", test_env, greedy, test_env.max_steps)

@@ -1,21 +1,23 @@
 """Compare saved FrozenLake runs across and within approaches without training."""
 
 import csv
+import shutil
 from argparse import ArgumentParser
 from collections import defaultdict
-from datetime import datetime
 from itertools import combinations
+from math import ceil
 from pathlib import Path
 from statistics import mean, stdev
+from tempfile import TemporaryDirectory
 
 import torch
 import yaml
 from matplotlib import pyplot as plt
 from matplotlib.ticker import NullLocator
 
-from uqrl.evaluation.visualization import plot_learning_curve
+from uqrl.evaluation.visualization import plot_learning_curve, plot_paired_differences
 from uqrl.experiments.plan import load_plan
-from uqrl.experiments.results import METRICS, config_id, reindex
+from uqrl.experiments.results import METRICS, config_id, latest_execution, reindex
 
 ROOT = Path(__file__).resolve().parent
 PROTOCOL = ("map", "is_slippery", "max_steps", "total_frames", "every_frames", "episodes")
@@ -31,6 +33,14 @@ CURVES = {
     "transition_tv": "Transition TV error",
     "transition_kl": "Transition KL error (nats)",
 }
+GRID = ("mean_return", "success_rate", "transition_tv", "transition_kl")
+# A bonus configuration is compared with the epsilon-greedy run that shares these.
+MATCH = ("learning_rate", "epsilon", "gamma")
+GREEDY = r"$\varepsilon$-greedy"
+MINUS = "$-$"
+APPROACHES = {"epsilon_greedy": GREEDY, "uncertainty_aware": "Uncertainty-aware"}
+# Configurations that differ only in epsilon share these and are averaged together.
+SETTING = ("approach", "bonus", "beta", "gamma", "prior", "uq_enabled", "transition")
 
 
 def _write(path, rows):
@@ -41,10 +51,82 @@ def _write(path, rows):
 
 
 def _label(row):
-    name = "Separate" if row["approach"] == "separate" else row["bonus"].capitalize()
+    name = GREEDY if row["approach"] == "epsilon_greedy" else row["bonus"].capitalize()
     beta = f" b={row['beta']}" if row["beta"] else ""
     return (f"{name} lr={row['learning_rate']} eps={row['epsilon']}{beta} "
             f"[{row['config_id'][:6]}]")
+
+
+def _variant(row):
+    """Name the policy setting apart from learning rate and epsilon."""
+    name = GREEDY if row["approach"] == "epsilon_greedy" else row["bonus"].capitalize()
+    return f"{name} b={row['beta']}" if row["beta"] else name
+
+
+def _baselines(summary):
+    """Map each bonus configuration to its only epsilon-greedy match, if one exists."""
+    greedy = defaultdict(list)
+    for row in summary:
+        if row["approach"] == "epsilon_greedy":
+            greedy[tuple(row[k] for k in MATCH)].append(row["config_id"])
+    matches = {}
+    for row in summary:
+        candidates = greedy[tuple(row[k] for k in MATCH)]
+        if row["approach"] != "epsilon_greedy" and len(candidates) == 1:
+            matches[row["config_id"]] = candidates[0]
+    return matches
+
+
+def _shared(*runs):
+    """Seeds available in every configuration, so differences stay paired."""
+    return sorted(set.intersection(*(set(seeds) for seeds in runs)))
+
+
+def _setting(row):
+    return row["setting"]
+
+
+def _average_epsilon(groups):
+    """Average each policy setting over epsilon, checkpoint by checkpoint within each seed.
+
+    Only seeds shared by all of a setting's epsilon values are kept. A bonus setting
+    is matched with the epsilon-greedy setting that has the same gamma and epsilon
+    values. Its difference at a shared seed is then the mean of the matched differences.
+    """
+    settings = defaultdict(list)
+    for key, runs in groups.items():
+        row = next(iter(runs.values()))[0]
+        settings[tuple(row[k] for k in SETTING)].append(key)
+    varying = [k for k in ("gamma", "prior", "uq_enabled")
+               if len({setting[SETTING.index(k)] for setting in settings}) > 1]
+    averaged, info = {}, {}
+    for setting, keys in settings.items():
+        seeds = _shared(*(groups[key] for key in keys))
+        if not seeds:
+            continue
+        first = groups[keys[0]][seeds[0]][0]
+        name = " ".join([_variant(first), *(f"{k}={first[k]}" for k in varying)])
+        runs = {}
+        for seed in seeds:
+            runs[seed] = []
+            for checkpoint in zip(*(groups[key][seed] for key in keys)):
+                row = {**checkpoint[0], "config_id": name, "setting": name, "epsilon": "mean"}
+                for metric in METRICS[2:]:
+                    values = [r[metric] for r in checkpoint]
+                    # Keep text like results.csv, so a zero still counts as present.
+                    row[metric] = str(mean(map(float, values))) if all(values) else ""
+                runs[seed].append(row)
+        averaged[name] = runs
+        info[name] = setting, {groups[key][seeds[0]][0]["epsilon"] for key in keys}
+    gamma = SETTING.index("gamma")
+    greedy = [name for name, (setting, _) in info.items() if setting[0] == "epsilon_greedy"]
+    matches = {}
+    for name, (setting, epsilons) in info.items():
+        candidates = [g for g in greedy
+                      if info[g][0][gamma] == setting[gamma] and info[g][1] == epsilons]
+        if setting[0] != "epsilon_greedy" and len(candidates) == 1:
+            matches[name] = candidates[0]
+    return averaged, matches
 
 
 def _summary(final):
@@ -91,16 +173,16 @@ def _top_plots(output, groups, frames, summary, *, approach=None):
     selected = {row["config_id"]: groups[row["config_id"]] for row in top}
     title = f"Top {len(top)} by mean final success rate"
     if approach:
-        title = f"{approach.replace('_', ' ').capitalize()} | {title}"
+        title = f"{APPROACHES.get(approach, approach)} | {title}"
     output.mkdir(parents=True, exist_ok=True)
     _write(output / "top_6.csv", top)
     _plots(output, selected, frames, title=title)
 
 
-def _plots(output, groups, frames, *, title):
+def _plots(output, groups, frames, *, title, label=_label):
     output.mkdir(parents=True, exist_ok=True)
     metadata = [next(iter(runs.values()))[0] for runs in groups.values()]
-    labels = {row["config_id"]: f"{_label(row)} n={len(groups[row['config_id']])}"
+    labels = {row["config_id"]: f"{label(row)} n={len(groups[row['config_id']])}"
               for row in metadata}
     metrics = [key for key in CURVES if all(row[key] for row in metadata)]
     if len({row["transition"] for row in metadata}) > 1:
@@ -146,6 +228,145 @@ def _final_plot(output, groups, labels, metrics, title):
     plt.close(figure)
 
 
+def _difference_plot(output, groups, baselines, title, label=None):
+    """Final paired differences between each bonus and its epsilon-greedy match."""
+    if label is None:
+        def label(row):
+            return f"{_variant(row)} [{row['config_id'][:6]}]"
+
+    pairs = {key: baselines[key] for key in groups if baselines.get(key) in groups}
+    pairs = {key: base for key, base in pairs.items() if _shared(groups[key], groups[base])}
+    if not pairs:
+        return
+    output.mkdir(parents=True, exist_ok=True)
+    metadata = {key: next(iter(runs.values()))[0] for key, runs in groups.items()}
+    metrics = ["success_rate"]
+    if all(row["transition_tv"] for row in metadata.values()) and len(
+            {row["transition"] for row in metadata.values()}) == 1:
+        metrics.append("transition_tv")
+    labels = []
+    for key, base in pairs.items():
+        n = len(_shared(groups[key], groups[base]))
+        labels.append(f"{label(metadata[key])} {MINUS} {label(metadata[base])} n={n}")
+    figure, axes = plt.subplots(
+        1, len(metrics), squeeze=False, sharey=True,
+        figsize=(11, max(3, len(labels) * 0.55)), layout="constrained",
+    )
+    figure.suptitle(f"Final difference from {GREEDY} | {title}")
+    for axis, metric in zip(axes[0], metrics):
+        values = [[float(groups[key][seed][-1][metric]) - float(groups[base][seed][-1][metric])
+                   for seed in _shared(groups[key], groups[base])]
+                  for key, base in pairs.items()]
+        axis.boxplot(values, tick_labels=labels, orientation="horizontal",
+                     manage_ticks=axis is axes[0, 0])
+        axis.axvline(0, color="black", lw=1)
+        axis.yaxis.set_minor_locator(NullLocator())
+        axis.set_xlabel(f"{CURVES[metric]} difference")
+    axes[0, 0].invert_yaxis()
+    figure.savefig(output / "final_difference.png", dpi=160)
+    plt.close(figure)
+
+
+def _lr_grid(output, averaged, frames):
+    """One panel per learning rate, with each setting averaged over epsilon."""
+    lrs = sorted(averaged)
+    rows = [next(iter(runs.values()))[0]
+            for groups in averaged.values() for runs in groups.values()]
+    metrics = [key for key in GRID if all(row[key] for row in rows)]
+    if len({row["transition"] for row in rows}) > 1:
+        metrics = [key for key in metrics if key in PERFORMANCE]
+    names = list(dict.fromkeys(name for groups in averaged.values() for name in groups))
+    palette = [*plt.cm.tab20.colors[::2], *plt.cm.tab20.colors[1::2]]
+    colors = {name: palette[i % len(palette)] for i, name in enumerate(names)}
+    ncols = min(3, len(lrs))
+    nrows = ceil(len(lrs) / ncols)
+    output.mkdir(parents=True, exist_ok=True)
+    for metric in metrics:
+        figure, axes = plt.subplots(nrows, ncols, squeeze=False, sharey=True,
+                                    figsize=(4.6 * ncols, 3.4 * nrows + 0.5), layout="constrained")
+        figure.suptitle(f"{CURVES[metric]} | Mean over epsilon values, paired by seed")
+        handles = {}
+        for index, (axis, lr) in enumerate(zip(axes.flat, lrs)):
+            counts = set()
+            for name, runs in averaged[lr].items():
+                values = torch.tensor([[float(row[metric]) for row in run]
+                                       for run in runs.values()])
+                plot_learning_curve(frames, values, ax=axis, color=colors[name], label=name,
+                                    ylabel=CURVES[metric])
+                handles.setdefault(name, axis.lines[-1])
+                counts.add(len(runs))
+            if not counts:
+                continue
+            axis.get_legend().remove()
+            n = "-".join(str(c) for c in sorted({min(counts), max(counts)}))
+            axis.set_title(f"Learning rate {lr} | n={n}", loc="left")
+            if index % ncols:
+                axis.set_ylabel("")
+            if index + ncols < len(lrs):
+                axis.set_xlabel("")
+        spare = axes.flat[len(lrs):]
+        for axis in spare:
+            axis.axis("off")
+        legend = dict(handles=list(handles.values()), labels=list(handles))
+        if len(spare):
+            spare[0].legend(**legend, loc="center")
+        else:
+            figure.legend(**legend, loc="outside right center")
+        figure.savefig(output / f"{metric}.png", dpi=160)
+        plt.close(figure)
+
+
+def _bonus_effects(output, groups, summary, baselines):
+    """Seed-paired success difference of each bonus against epsilon-greedy, by learning rate.
+
+    Each seed's difference averages every matched (epsilon, beta) pair. The pooled
+    row averages each seed over learning rates.
+    """
+    metadata = {row["config_id"]: row for row in summary}
+    bonuses = defaultdict(lambda: defaultdict(list))
+    for key, base in baselines.items():
+        row = metadata[key]
+        bonuses[row["bonus"]][float(row["learning_rate"])].append((key, base))
+    total = int(summary[0]["total_frames"])
+    panels = {
+        "Mean over the learning curve": lambda run: mean(float(r["success_rate"]) for r in run),
+        f"Final checkpoint ({total:,} frames)": lambda run: float(run[-1]["success_rate"]),
+    }
+    for bonus, by_lr in bonuses.items():
+        tables = []
+        for score in panels.values():
+            seeds = {}
+            for lr in sorted(by_lr):
+                shared = _shared(*(groups[k] for pair in by_lr[lr] for k in pair))
+                if shared:
+                    seeds[lr] = {s: mean(score(groups[k][s]) - score(groups[b][s])
+                                         for k, b in by_lr[lr]) for s in shared}
+            rows = {str(lr): torch.tensor(list(d.values())) for lr, d in seeds.items()}
+            common = _shared(*seeds.values()) if len(seeds) > 1 else []
+            if common:
+                rows["All"] = torch.tensor([mean(d[s] for d in seeds.values()) for s in common])
+            tables.append(rows)
+        if not tables[0]:
+            continue
+        figure, axes = plt.subplots(1, 2, sharex=True, sharey=True, layout="constrained",
+                                    figsize=(11, 1.6 + 0.7 * len(tables[0])))
+        name = bonus.capitalize()
+        figure.suptitle(f"{name} bonus vs {GREEDY} | Same learning rate and epsilon, "
+                        "averaged over epsilon and b")
+        for axis, title, rows in zip(axes, panels, tables):
+            plot_paired_differences(
+                rows, ax=axis, pooled="All" if "All" in rows else None, ylabel="Learning rate",
+                xlabel=f"Success rate difference ({name} {MINUS} {GREEDY})",
+            )
+            axis.set_title(title, loc="left")
+            axis.get_legend().remove()
+        axes[1].set_ylabel("")
+        handles, labels = axes[0].get_legend_handles_labels()
+        figure.legend(handles, labels, loc="outside lower center", ncols=2)
+        figure.savefig(output / f"{bonus}_vs_epsilon_greedy.png", dpi=160)
+        plt.close(figure)
+
+
 def _report(output, rows):
     rows.sort(key=lambda r: (
         r["approach"], float(r["learning_rate"]), float(r["epsilon"]),
@@ -170,6 +391,8 @@ def _report(output, rows):
         _write(output / "pairwise.csv", _pairs(final))
     frames = torch.tensor(expected)
     _top_plots(output, groups, frames, summary)
+    baselines = _baselines(summary)
+    _bonus_effects(output, groups, summary, baselines)
 
     approaches = defaultdict(list)
     by_lr = defaultdict(dict)
@@ -187,20 +410,33 @@ def _report(output, rows):
         if 1 < len(subset) < len(groups):
             _top_plots(output / approach, groups, frames, subset, approach=approach)
     for (lr, eps), subset in by_pair.items():
-        _plots(output / "by_lr_epsilon" / f"lr_{lr}_eps_{eps}", subset, frames,
-               title=f"Learning rate {lr} | Epsilon {eps}")
-    # Single-parameter views are distinct from the pairs only when both axes vary.
-    if len(by_lr) > 1 and len(by_eps) > 1:
-        for lr, subset in by_lr.items():
-            _plots(output / "by_learning_rate" / f"lr_{lr}", subset, frames,
-                   title=f"Learning rate {lr}")
+        title = f"Learning rate {lr} | Epsilon {eps}"
+        _plots(output / "by_lr_epsilon" / f"lr_{lr}_eps_{eps}", subset, frames, title=title)
+        _difference_plot(output / "by_lr_epsilon" / f"lr_{lr}_eps_{eps}", subset, baselines, title)
+    averaged = {}
+    if len(by_lr) > 1 or len(by_eps) > 1:
+        averaged = {lr: _average_epsilon(subset) for lr, subset in by_lr.items()}
+    if len(by_lr) > 1:
+        _lr_grid(output / "by_learning_rate", {lr: a for lr, (a, _) in averaged.items()}, frames)
+    # Averaging over epsilon differs from the pairs only when epsilon varies.
+    if len(by_eps) > 1:
+        for lr, (subset, matches) in averaged.items():
+            folder = output / "by_learning_rate" / f"lr_{lr}"
+            title = f"Learning rate {lr} | Mean over epsilon"
+            _plots(folder, subset, frames, title=title, label=_setting)
+            _difference_plot(folder, subset, matches, title, label=_setting)
+    # Holding epsilon fixed differs from the pairs only when the learning rate varies.
+    if len(by_lr) > 1:
         for eps, subset in by_eps.items():
             _plots(output / "by_epsilon" / f"eps_{eps}", subset, frames,
                    title=f"Epsilon {eps}")
 
 
 def compare(root: Path, seeds=None, config_ids=None, *, plan=None) -> Path:
-    """Read only results.csv. Separate unlike environments and evaluation schedules."""
+    """Report on one execution in root/comparison, replacing any earlier report.
+
+    Read only results.csv. Separate unlike environments and evaluation schedules.
+    """
     table = root / "results.csv"
     if not table.exists():
         raise FileNotFoundError(f"Missing {table}. Run experiments or import histories with --reindex.")
@@ -216,6 +452,8 @@ def compare(root: Path, seeds=None, config_ids=None, *, plan=None) -> Path:
     with table.open(newline="", encoding="utf-8") as file:
         for row in csv.DictReader(file):
             key = row["config_id"], int(row["seed"])
+            if row["approach"] == "separate":
+                row["approach"] = "epsilon_greedy"  # Name used by older results.csv files.
             if requested is not None and key not in requested:
                 continue
             if seeds and int(row["seed"]) not in seeds:
@@ -230,15 +468,23 @@ def compare(root: Path, seeds=None, config_ids=None, *, plan=None) -> Path:
                          f"First missing (config_id, seed): {min(missing)}")
     if not protocols:
         raise ValueError("No matching saved results.")
-    output = root / "comparison" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    for i, rows in enumerate(protocols.values(), start=1):
-        _report(output if len(protocols) == 1 else output / f"protocol_{i}", rows)
+    output = root / "comparison"
+    # Build the whole report first, so a failure keeps the previous one.
+    with TemporaryDirectory(dir=root, prefix=".comparison-") as temp:
+        staging = Path(temp) / output.name
+        for i, rows in enumerate(protocols.values(), start=1):
+            _report(staging if len(protocols) == 1 else staging / f"protocol_{i}", rows)
+        if output.exists():
+            shutil.rmtree(output)
+        staging.rename(output)
     return output
 
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--runs-dir", type=Path)
+    parser.add_argument("--runs-dir", type=Path,
+                        help="Output directory with one folder per execution, or one execution")
+    parser.add_argument("--execution", help="Execution folder name (default: the most recent)")
     parser.add_argument("--config", type=Path, help="Compare only the runs in this YAML plan")
     parser.add_argument("--seeds", nargs="+", type=int)
     parser.add_argument("--config-ids", nargs="+")
@@ -249,6 +495,7 @@ def main() -> None:
         root = args.runs_dir
         if root is None:
             root = args.config.resolve().parent / plan[0]["output_dir"] if plan else ROOT / "runs"
+        root = root / args.execution if args.execution else latest_execution(root)
         if args.reindex:
             reindex(root)
         print(compare(root, args.seeds, args.config_ids, plan=plan))

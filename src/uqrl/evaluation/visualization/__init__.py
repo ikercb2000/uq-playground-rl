@@ -6,6 +6,7 @@ Importing this package applies the SciencePlots style to matplotlib.
 from ._common import apply_style
 from .heatmaps import plot_action_heatmaps, plot_state_heatmap
 from .learning_curves import plot_learning_curve
+from .sensitivity import plot_paired_differences
 from .uncertainty import (
     plot_credible_interval,
     plot_posterior_distributions,
@@ -20,6 +21,7 @@ __all__ = [
     "plot_action_heatmaps",
     "plot_credible_interval",
     "plot_learning_curve",
+    "plot_paired_differences",
     "plot_posterior_distributions",
     "plot_state_heatmap",
     "plot_uncertainty_curves",

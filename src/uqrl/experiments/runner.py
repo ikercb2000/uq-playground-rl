@@ -13,7 +13,7 @@ import torch
 
 from .artifacts import save_mean_plots
 from .manager import ExperimentManager
-from .results import config_id, run_folder
+from .results import config_folder, config_id
 from .terminal import SweepProgress
 
 _frames = None
@@ -42,28 +42,28 @@ def _run_one(index, run):
 def run_plan(
     runs: list[ExperimentManager], workers: int = 1, *, progress: SweepProgress | None = None
 ) -> Iterator[Path]:
-    """Yield completed folders, keeping at most one run in flight per worker."""
+    """Yield completed history files, keeping at most one run in flight per worker."""
     if type(workers) is not int or workers < 1:
         raise ValueError("workers must be a positive integer.")
     live = progress is not None and progress.live
     targets = [
-        run_folder((run.path.parent / run.config["output_dir"]).resolve(), run.config).parent
+        config_folder(run.root, run.config)
         if run.config["output"]["plots"] == "mean" else None
         for run in runs
     ]
     counts = Counter(targets)
     completed = defaultdict(dict)
 
-    def finish(index, folder):
+    def finish(index, path):
         target = targets[index]
         if target is not None:
             cfg = runs[index].config
-            completed[target][cfg["seed"]] = folder
+            completed[target][cfg["seed"]] = path
             counts[target] -= 1
             if not counts[target]:
                 save_mean_plots(target, completed.pop(target), cfg)
         if progress:
-            progress.finish(index, folder)
+            progress.finish(index, path)
 
     if workers == 1 or len(runs) <= 1:
         for index, run in enumerate(runs):

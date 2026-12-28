@@ -39,6 +39,7 @@ def main() -> None:
     if args.dry_run:
         print(yaml.safe_dump(groups, sort_keys=False, default_flow_style=None))
         return
+    print(f"Execution folder: {runs[0].root}", flush=True)
     print(f"Using up to {min(args.workers, len(runs))} workers", flush=True)
     progress = None if args.no_progress else SweepProgress(runs)
     try:

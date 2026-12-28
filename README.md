@@ -20,15 +20,15 @@ PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experi
 
 In PowerShell, set `$env:PYTHONPATH = "src"` and run the second command starting from `poetry run`.
 
-This quick start runs both policies with seed 42, one epsilon and one learning rate, retaining all configured beta values. The terminal prints each new or reused folder under `examples/frozen_lake/runs/`. Each run trains for 50,000 transitions and evaluates 100 episodes at the start and every 1,000 steps.
+This quick start runs both policies with seed 42, one epsilon and one learning rate, retaining all configured beta values. The terminal prints the execution folder, `examples/frozen_lake/runs/<start time>/`, and each run's history file inside its `per_config/`. Each run trains for 50,000 transitions and evaluates 100 episodes at the start and every 1,000 steps.
 
-| Run file | What you can inspect |
+| File in a configuration folder | What you can inspect |
 | --- | --- |
-| `config.yaml` | Effective configuration and seed of the run. |
+| `config.yaml` | Effective configuration, shared by every seed. |
 | `metrics.csv` | One table per configuration with one row per seed and evaluation checkpoint. |
-| `history.pt` | Q-tables and, with UQ, Dirichlet concentrations at each evaluation. |
-| `mean_plots/` or `seed_<seed>/plots/` | Learning and UQ figures. Set `output.plots` to `mean`, `per_seed` or `false`. |
-| `seed_<seed>/media/` | Optional GIF of a demonstration episode with the final policy. |
+| `history-seed-<seed>.pt` | Q-tables and, with UQ, Dirichlet concentrations at each evaluation. |
+| `mean_plots/` or `plots-seed-<seed>/` | Learning and UQ figures. Set `output.plots` to `mean`, `per_seed` or `false`. |
+| `media-seed-<seed>/` | Optional GIF of a demonstration episode with the final policy. |
 
 **Compare the two kinds of ice.** With `uncertainty.transition: [0, 1, 4]` you study the probability of moving from cell 0 to cell 4 when asking to go down. On the included map that probability is 1/3 with `environment.is_slippery: true` and 1 with `false`. The estimator updates every observed transition. The selection only decides which one is tracked in detail.
 
@@ -42,7 +42,7 @@ $$
 
 | Configuration | How it explores during training |
 | --- | --- |
-| Separate components | With probability 0.2 the agent chooses at random. The estimator observes the transitions and the policy only queries Q. |
+| ε-greedy (`epsilon_greedy`) | With probability 0.2 the agent chooses at random. The estimator observes the transitions and the policy only queries Q. |
 | Uncertainty-aware policy | With `bonus: epistemic`, the policy queries the Dirichlet posterior and rewards actions by the information expected about their destinations. |
 | Visits (optional) | With `bonus: count`, the policy uses $u=1/\sqrt{1+N(s,a)}$. It favours rarely tried actions. |
 
@@ -62,7 +62,7 @@ PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experi
 PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --config examples/frozen_lake/experiment.yaml
 ```
 
-Use [`--workers`](examples/frozen_lake/README.md#parallel-runs) to run independent configuration and seed pairs in parallel. The default is one process. Every run contributes one row per checkpoint to `runs/results.csv`. The comparison command reads that table without training. With `--config` it selects the exact configuration and seed pairs in the YAML. Omit the flag to compare the entire archive. See the [FrozenLake guide](examples/frozen_lake/README.md#run-a-grid-of-configurations) for variants, grids and importing older runs.
+Use [`--workers`](examples/frozen_lake/README.md#parallel-runs) to run independent configuration and seed pairs in parallel. The default is one process. Every run contributes one row per checkpoint to the execution's `results.csv`. Runs trained by an earlier execution are hard-linked, not retrained. The comparison command reads the latest execution's table without training and writes its `comparison/` folder. With `--config` it selects the exact configuration and seed pairs in the YAML. Omit the flag to compare the whole execution. See the [FrozenLake guide](examples/frozen_lake/README.md#run-a-grid-of-configurations) for variants, grids and importing older runs.
 
 ![Comparison of the policies during training on FrozenLake](examples/frozen_lake/assets/plots/comparison.png)
 
@@ -79,8 +79,8 @@ from uqrl.experiments import ExperimentManager
 from uqrl.uncertainty.decomposition import entropy_decomposition
 
 plan = ExperimentManager.plan("examples/frozen_lake/experiment.yaml")
-folder = plan[0].run()  # Inspect just the first policy and seed.
-history = torch.load(folder / "history.pt", weights_only=True)
+path = plan[0].run()  # Inspect just the first policy and seed.
+history = torch.load(path, weights_only=True)
 
 alpha = history["alpha"][-1, 0, 1]  # Last checkpoint, state 0, action down
 probabilities = alpha / alpha.sum()

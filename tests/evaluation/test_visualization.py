@@ -12,6 +12,7 @@ from uqrl.evaluation.visualization import (
     plot_action_heatmaps,
     plot_credible_interval,
     plot_learning_curve,
+    plot_paired_differences,
     plot_posterior_distributions,
     plot_state_heatmap,
     plot_uncertainty_curves,
@@ -35,6 +36,21 @@ def test_curve_uses_independent_runs_and_bounded_band():
     assert band.min() == 0 and band.max() == 1
     assert plot_learning_curve(x, y[0], ax=ax) is ax
     assert len(ax.collections) == 1
+
+
+def test_paired_differences_use_t_interval_and_keep_first_row_on_top():
+    rows = {"a": torch.tensor([0.0, 0.2, 0.4]), "All": torch.tensor([1.0])}
+    ax = plot_paired_differences(rows, pooled="All")
+    # t quantile for 95% and two degrees of freedom, standard error 0.2 / sqrt(3).
+    half = 4.302652729911275 * 0.2 / np.sqrt(3)
+    assert len(ax.collections) == 1
+    np.testing.assert_allclose(ax.collections[0].get_segments()[0][:, 0], [0.2 - half, 0.2 + half])
+    diamond = [line for line in ax.lines if line.get_marker() == "D"]
+    assert [line.get_xdata().tolist() for line in diamond] == [[1.0]]
+    assert [label.get_text() for label in ax.get_yticklabels()] == ["a", "All"]
+    assert ax.get_ylim()[0] > ax.get_ylim()[1]
+    with pytest.raises(KeyError):
+        plot_paired_differences(rows, pooled="missing")
 
 
 def test_posterior_and_uncertainty():

@@ -39,7 +39,7 @@ class SweepProgress:
                 continue
             cfg = run.config
             policy = cfg["policy"]
-            label = (f"#{len(self.labels) + 1} {policy.get('bonus', 'separate')} "
+            label = (f"#{len(self.labels) + 1} {policy.get('bonus', 'epsilon_greedy')} "
                      f"lr={cfg['algorithm']['learning_rate']:g} eps={policy['epsilon']:g}")
             if "beta" in policy:
                 label += f" beta={policy['beta']:g}"

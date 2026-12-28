@@ -68,17 +68,19 @@ A single-run YAML still works with `ExperimentManager(path).run()`.
 The local `runs/` directory is ignored by Git.
 
 Relative output paths resolve from the configuration file. Each configuration
-has a directory with one subdirectory per seed. Repeating the same request
-reads the saved history. For older directories, [import existing runs](#import-existing-runs) first.
+has one folder, with no subfolder per seed. Only the files that differ between
+seeds carry the seed in their name. Repeating the same request reads the saved
+history. For older directories, [import existing runs](#import-existing-runs) first.
 
-- `config.yaml` contains the effective settings.
+- `config.yaml` contains the effective settings, shared by every seed. It is
+  written by the execution that owns the folder.
 - Each configuration has one `metrics.csv` shared by all its seeds. The
   `seed` and `frames` columns identify each evaluation, including frame zero
   and the final frame. Existing seeds stay in the table when running a subset.
-- `history.pt` stores tensors indexed by checkpoint, including the Q-table
-  and, when enabled, posterior concentrations. Load with
-  `torch.load(folder / "history.pt", weights_only=True)`.
-- `output.gif` controls the optional greedy episode in `seed_<seed>/media/`.
+- `history-seed-<seed>.pt` stores tensors indexed by checkpoint, including the
+  Q-table and, when enabled, posterior concentrations. `run()` returns its path.
+  Load with `torch.load(path, weights_only=True)`.
+- `output.gif` controls the optional greedy episode in `media-seed-<seed>/`.
   The runner ignores the retired `images` switch in older YAML files.
 
 ### Choose the plot scope
@@ -95,8 +97,8 @@ output:
   The file `seeds.json` records the seed IDs and history modification times.
   Changing the selection replaces the mean figures for that configuration.
 - `per_seed` (also `true` for older YAML files) writes figures under
-  `seed_<seed>/plots/`. Each seed also keeps its own configuration and history
-  in both modes. Switching modes leaves existing figures in place.
+  `plots-seed-<seed>/`. Each seed keeps its history in both modes. Switching
+  modes leaves existing figures in place.
 - `false` skips the figures. Repeating the command with another plot mode
   reuses complete histories without training.
 
@@ -126,7 +128,7 @@ the policy maximises Q plus the bonus. Each frame triggers
 one Q update with the environment reward and one posterior update when enabled.
 Greedy evaluation always uses Q alone.
 
-With `output.plots: per_seed` and `output.gif: true`, `plots/learning.gif` compares
+With `output.plots: per_seed` and `output.gif: true`, `plots-seed-<seed>/learning.gif` compares
 greedy policies from the first and last checkpoints and up to four intermediate
 changes in the set of best actions. These are fresh seeded replays, not recorded
 training trajectories. The success curve uses all evaluation checkpoints.
@@ -155,7 +157,7 @@ policy:
     epsilon: [0.0, 0.05, 0.2]
 ```
 
-This requests 6 seeds × 2 learning rates × (1 separate + 3 optimistic settings)
+This requests 6 seeds × 2 learning rates × (1 ε-greedy + 3 optimistic settings)
 = 48 runs. Each list inside a policy applies only to that entry. CLI overrides
 `--seeds`, `--learning-rates` and `--epsilons` replace the corresponding values
 across the entire plan for that invocation. Repeated combinations count once.
@@ -181,41 +183,50 @@ variants:
 The second entry inherits the enabled Dirichlet estimator from the shared YAML.
 You can also override `seed` within a variant.
 
-Each completed run contributes one row per evaluation to `results.csv` in the
-shared `output_dir`. Use the same output directory for experiments you want to
-compare. The default 50,000-frame budget gives 51 rows per seed. The key is
-`(config_id, seed, frames)`. Columns include the approach, parameters, map,
-evaluation schedule, run path relative to the output directory, individual
-metrics and TV and KL errors for the selected state-action pair. Fields that
-require a posterior are empty when UQ is disabled.
+Each execution of the experiment command gets its own folder in `output_dir`,
+named by its start time (`YYYYMMDD-HHMMSS-microseconds`). The terminal prints it
+first. Inside, `per_config/` holds one folder per configuration and
+`comparison/` holds the report. Each completed run contributes one row per
+evaluation to the execution's `results.csv`. The default 50,000-frame budget
+gives 51 rows per seed. The key is `(config_id, seed, frames)`. Columns include
+the approach, parameters, map, evaluation schedule, run path relative to the
+execution folder, individual metrics and TV and KL errors for the selected
+state-action pair. Fields that require a posterior are empty when UQ is disabled.
+
+A configuration and seed that an earlier execution in the same `output_dir`
+already trained is not trained again. Its history is hard-linked into the new
+`per_config/`, so it takes no extra space. Each execution is complete on its own,
+and deleting one never breaks another. Figures and `config.yaml` are not
+shared. The new execution writes them according to its own YAML.
 
 ```text
 runs/
-├── results.csv
-├── separate_lr0.5_eps0.2_<config_id>/
-│   ├── metrics.csv
-│   ├── mean_plots/   (mean mode)
-│   ├── seed_42/
-│   │   ├── config.yaml, history.pt
-│   │   ├── plots/   (per_seed mode)
-│   │   └── media/episode.gif   (optional)
-│   └── seed_197/ ...
-├── uncertainty_aware_lr0.1_eps0.05_<config_id>/ ...
-└── comparison/<timestamp>/
-    ├── metrics.csv, final_metrics.csv, summary.csv, pairwise.csv, top_6.csv
-    ├── comparison PNGs
-    ├── by_lr_epsilon/lr_0.1_eps_0.05/
-    ├── by_learning_rate/lr_0.1/
-    ├── by_epsilon/eps_0.05/
-    ├── separate/
-    └── uncertainty_aware/
+└── 20261228-153038-154327/            (one folder per execution)
+    ├── results.csv
+    ├── per_config/
+    │   ├── epsilon_greedy_lr0.5_eps0.2_<config_id>/
+    │   │   ├── config.yaml, metrics.csv
+    │   │   ├── history-seed-42.pt, history-seed-197.pt, ...
+    │   │   ├── mean_plots/   (mean mode)
+    │   │   ├── plots-seed-42/   (per_seed mode)
+    │   │   └── media-seed-42/episode.gif   (optional)
+    │   └── uncertainty_aware_lr0.1_eps0.05_<config_id>/ ...
+    └── comparison/
+        ├── metrics.csv, final_metrics.csv, summary.csv, pairwise.csv, top_6.csv
+        ├── comparison PNGs, <bonus>_vs_epsilon_greedy.png
+        ├── by_lr_epsilon/lr_0.1_eps_0.05/   (+ final_difference.png)
+        ├── by_learning_rate/lr_0.1/, <metric>.png grids
+        ├── by_epsilon/eps_0.05/
+        ├── epsilon_greedy/
+        └── uncertainty_aware/
 ```
 
 The ID covers the environment, algorithm, policy, training, evaluation and UQ
 settings. You can edit epsilon, beta or the learning rate without renaming the
 experiment. Changing only the YAML name or output switches reuses the saved
 history and fills in missing requested figures. The saved YAML records the
-original run. Use a fresh output directory to isolate a different code version.
+original run. Use a fresh `output_dir` to isolate a different code version,
+because a new execution reuses every matching earlier run.
 
 ## Compare saved results
 
@@ -224,20 +235,23 @@ PYTHONPATH=src poetry run python examples/frozen_lake/compare.py
 PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --seeds 42 197 623 158 24 740
 ```
 
-[compare.py](compare.py) reads only `results.csv` by default. It never trains.
+[compare.py](compare.py) reports on the most recent execution in `output_dir`.
+It reads only that execution's `results.csv` and never trains. Use
+`--execution NAME` for an earlier one. The report replaces the execution's
+`comparison/` folder, so rerunning the command regenerates it.
 Use `--config examples/frozen_lake/experiment.yaml` to select the exact
 configuration and seed pairs in the YAML. Missing planned runs are reported
 before plotting. The comparison reads the YAML on disk, so CLI-only
 training overrides are best inspected with the CSV filters below.
-Use `--runs-dir PATH` for another output directory and `--config-ids ID1 ID2`
-with full IDs from the CSV to restrict the selection. With no filters it uses
-all stored configurations and seeds. Each report goes into a new timestamped
-folder. Different maps, slip settings, episode limits, training budgets or
-evaluation schedules get separate reports.
+Use `--runs-dir PATH` for another output directory, or for one execution folder
+directly, and `--config-ids ID1 ID2` with full IDs from the CSV to restrict the
+selection. With no filters it uses every configuration and seed of the
+execution. Different maps, slip settings, episode limits, training budgets or
+evaluation schedules get separate `protocol_<i>/` reports.
 
 - `metrics.csv` contains the selected checkpoints. `final_metrics.csv` keeps the last one per configuration and seed.
 - `summary.csv` gives the number of seeds, mean and sample standard deviation of each final metric per configuration. A single seed has no sample standard deviation.
-- `pairwise.csv` lists both configurations' parameters and compares them using only their shared seeds. Each difference is the mean of A minus B at the last checkpoint. The scope is `between`, `separate` or `uncertainty_aware`. Missing overlap leaves the difference blank. The file appears when at least two configurations are available.
+- `pairwise.csv` lists both configurations' parameters and compares them using only their shared seeds. Each difference is the mean of A minus B at the last checkpoint. The scope is `between`, `epsilon_greedy` or `uncertainty_aware`. Missing overlap leaves the difference blank. The file appears when at least two configurations are available.
 - Curves show means across available seeds with pointwise 95% bootstrap bands for multiple seeds. Box plots show final performance. Each approach with multiple configurations also gets its own plots when both approaches are present. UQ curves require a common tracked transition and UQ data.
 - Success rates come from sampled greedy evaluation episodes. The historical learning-rate study below used an additional exact calculation.
 
@@ -245,12 +259,25 @@ evaluation schedules get separate reports.
 
 Start with `by_lr_epsilon/` to compare policies and bonus strengths at the same
 learning rate and epsilon. Each observed pair gets the full set of applicable
-plots. When both parameters vary, `by_learning_rate/` holds the learning rate
-fixed and `by_epsilon/` holds epsilon fixed. All three `by_*` folders include
-every matching configuration.
+plots. When the learning rate varies, `by_epsilon/` holds epsilon fixed and
+shows every matching configuration. When epsilon varies, `by_learning_rate/lr_*/`
+holds the learning rate fixed and averages each policy setting over epsilon, so
+epsilon-greedy appears next to one curve per bonus strength `b`. The average is
+taken checkpoint by checkpoint within each seed, over the seeds that every
+epsilon value shares. Its legends and box plots name the setting, not a
+configuration ID.
+
+Each bonus configuration is paired with the only epsilon-greedy configuration
+that shares its learning rate, epsilon and gamma. The differences below use
+only the seeds both have and subtract run by run, seed by seed.
+
+- `by_lr_epsilon/*/final_difference.png` shows one box per bonus strength `b`: the final success rate and TV error of the bonus minus those of its epsilon-greedy pair.
+- `by_learning_rate/lr_*/final_difference.png` does the same after averaging over epsilon. Each box is the bonus minus epsilon-greedy, both averaged over the same epsilon values, which equals the mean of the matched differences.
+- `by_learning_rate/<metric>.png` puts one panel per learning rate in a three-column grid for mean return, success rate, TV and KL error. Each policy setting is averaged over epsilon within each seed. The bands are 95% bootstrap intervals across seeds, and the y-axis is shared.
+- `<bonus>_vs_epsilon_greedy.png` shows the success rate difference between the bonus and epsilon-greedy for each learning rate. Each seed's difference averages all matched epsilon and `b` pairs. The left panel averages it over every checkpoint, so it rewards learning sooner. The right panel uses the final checkpoint. Grey dots are seeds. Blue markers are their mean with a 95% Student t interval. `All` averages each seed over learning rates. Its plotting function is `uqrl.evaluation.visualization.plot_paired_differences`.
 
 All curves and final box plots outside `by_*` show up to six configurations.
-The report root ranks the entire selection. The `separate/` and
+The report root ranks the entire selection. The `epsilon_greedy/` and
 `uncertainty_aware/` folders each rank their own approach. Each of these
 folders includes a `top_6.csv` in plot order. Rankings use mean greedy success
 rate across seeds at the final checkpoint, highest first. Configuration ID
@@ -266,9 +293,10 @@ Before running a new grid over older data, rebuild the index once.
 PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --reindex
 ```
 
-This rebuilds `results.csv` and each configuration's `metrics.csv` from complete
-run folders under the selected root,
-including legacy timestamped folders and nested sweeps, then produces a report.
+This rebuilds the selected execution's `results.csv` and each configuration's
+`metrics.csv` from complete run folders under that execution,
+including legacy timestamped folders, older `seed_<seed>/` folders with their
+own `config.yaml` and `history.pt`, and nested sweeps, then produces a report.
 It leaves the originals in place. Duplicate configuration/seed pairs count once,
 preferring the current layout, then shallower folders and conventional seed names.
 Use this option only where you have the original run files. It replaces the

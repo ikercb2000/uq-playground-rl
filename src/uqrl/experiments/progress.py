@@ -101,7 +101,7 @@ def _checkpoints(tables: Tensor) -> list[int]:
 
 @torch.no_grad()
 def save_learning_gif(
-    folder: Path, env: FrozenLakeEnv, history: dict[str, Tensor], seed: int
+    path: Path, env: FrozenLakeEnv, history: dict[str, Tensor], seed: int
 ) -> None:
     """Replay up to six checkpoints in order, without selecting episodes by outcome."""
     indices = _checkpoints(history["q_table"])
@@ -144,7 +144,7 @@ def save_learning_gif(
                 durations.append(1300 if step == length else 550 if step == 0 else 240)
 
     images[0].save(
-        folder / "plots" / "learning.gif",
+        path,
         save_all=True,
         append_images=images[1:],
         duration=durations,

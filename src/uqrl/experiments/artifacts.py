@@ -16,14 +16,13 @@ from uqrl.uncertainty.measures import total_variation_distance
 
 
 def save_rollout(
-    folder: Path,
+    media: Path,
     env: EnvBase,
     policy: PolicyBase,
     max_steps: int,
 ) -> None:
-    """Save an optional GIF of a final greedy episode."""
+    """Save an optional GIF of a final greedy episode in the media folder."""
     render = getattr(env, "render", None)
-    media = folder / "media"
     if not callable(render) or (media / "episode.gif").exists():
         return
     policy.reset()
@@ -52,14 +51,17 @@ def save_rollout(
     )
 
 
-def save_mean_plots(directory: Path, folders: dict[int, Path], cfg: dict) -> None:
-    """Render the exact requested set of seeds, including cached training runs."""
+def save_mean_plots(directory: Path, histories: dict[int, Path], cfg: dict) -> None:
+    """Render the exact requested set of seeds, including cached training runs.
+
+    histories maps each seed to its history file.
+    """
     charts = directory / "mean_plots"
-    files = [folders[s] / "history.pt" for s in sorted(folders)]
+    files = [histories[s] for s in sorted(histories)]
     directory.mkdir(parents=True, exist_ok=True)
     with SoftFileLock(directory / ".plotting.lock"):
         signature = json.dumps({s: path.stat().st_mtime_ns
-                                for s, path in zip(sorted(folders), files)}, indent=2)
+                                for s, path in zip(sorted(histories), files)}, indent=2)
         manifest = charts / "seeds.json"
         if (manifest.is_file() and manifest.read_text() == signature
                 and _complete(charts, cfg["uncertainty"]["enabled"])):
