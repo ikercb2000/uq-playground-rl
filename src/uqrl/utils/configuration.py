@@ -5,6 +5,12 @@ from pathlib import Path
 
 import yaml
 
+# Curves that the comparison can draw on a logarithmic y-axis.
+LOG_SCALE = (
+    "success_rate", "mean_return", "mean_episode_length",
+    "visits", "epistemic", "transition_tv", "transition_kl",
+)
+
 
 def load_config(path: Path) -> dict:
     """Load a YAML experiment without importing or executing user-supplied code."""
@@ -21,7 +27,7 @@ def validate_config(config: dict) -> dict:
         "training": {"total_frames"},
         "evaluation": {"every_frames", "episodes"},
         "uncertainty": {"name", "enabled", "prior", "transition"},
-        "output": {"plots", "gif"},
+        "output": {"plots", "gif", "log_scale"},
     }
     if not isinstance(config, dict):
         raise TypeError("Expected a YAML mapping.")
@@ -45,6 +51,7 @@ def validate_config(config: dict) -> dict:
             # Legacy snapshots can contain this retired switch.
             if "images" in section:
                 fields = fields | {"images"}
+            section.setdefault("log_scale", [])
             for field in fields:
                 section.setdefault(field, True)
         if key == "uncertainty":
@@ -79,6 +86,9 @@ def validate_config(config: dict) -> dict:
     output = config["output"]
     if type(output["plots"]) is not bool and output["plots"] not in ("mean", "per_seed"):
         raise ValueError("output.plots must be mean, per_seed, true or false.")
+    scale = output["log_scale"]
+    if not isinstance(scale, list) or not set(scale) <= set(LOG_SCALE):
+        raise ValueError(f"output.log_scale must be a list of: {', '.join(LOG_SCALE)}.")
     for flag in (env["is_slippery"], uq["enabled"], output["gif"], output.get("images", False)):
         if not isinstance(flag, bool):
             raise TypeError("Use YAML booleans for switches.")

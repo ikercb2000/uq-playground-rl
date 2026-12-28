@@ -89,6 +89,7 @@ history. For older directories, [import existing runs](#import-existing-runs) fi
 output:
   plots: mean  # mean, per_seed, or false
   gif: false
+  log_scale: [transition_tv, transition_kl, epistemic]
 ```
 
 - `mean` writes one set of figures to `mean_plots/` after the last requested
@@ -101,6 +102,13 @@ output:
   modes leaves existing figures in place.
 - `false` skips the figures. Repeating the command with another plot mode
   reuses complete histories without training.
+- `log_scale` lists the comparison curves drawn on a logarithmic y-axis. Errors
+  and uncertainty fall by orders of magnitude, so a linear axis flattens their
+  later differences. It applies to the curves, the `by_learning_rate/` grids and
+  the matching panel of `final_performance.png`. Choose from `success_rate`,
+  `mean_return`, `mean_episode_length`, `visits`, `epistemic`, `transition_tv`
+  and `transition_kl`. The default `[]` keeps every axis linear. It does not
+  change the configuration ID, so editing it never retrains.
 
 Mean plots align seeds by training frame. The success curve includes a 95%
 bootstrap band for multiple seeds. Heatmaps, visit counts, entropy components
@@ -214,6 +222,7 @@ runs/
     └── comparison/
         ├── metrics.csv, final_metrics.csv, summary.csv, pairwise.csv, top_6.csv
         ├── comparison PNGs, <bonus>_vs_epsilon_greedy.png
+        ├── pure_<bonus>_vs_epsilon_greedy.png   (bonus runs with epsilon 0)
         ├── by_lr_epsilon/lr_0.1_eps_0.05/   (+ final_difference.png)
         ├── by_learning_rate/lr_0.1/, <metric>.png grids
         ├── by_epsilon/eps_0.05/
@@ -239,6 +248,10 @@ PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --seeds 42 197 
 It reads only that execution's `results.csv` and never trains. Use
 `--execution NAME` for an earlier one. The report replaces the execution's
 `comparison/` folder, so rerunning the command regenerates it.
+Log axes follow `output.log_scale`, read from `--config` when given and
+otherwise from the execution's saved `config.yaml` files. `--log-scale
+transition_tv epistemic` overrides both, and a bare `--log-scale` makes every
+axis linear.
 Use `--config examples/frozen_lake/experiment.yaml` to select the exact
 configuration and seed pairs in the YAML. Missing planned runs are reported
 before plotting. The comparison reads the YAML on disk, so CLI-only
@@ -267,14 +280,20 @@ taken checkpoint by checkpoint within each seed, over the seeds that every
 epsilon value shares. Its legends and box plots name the setting, not a
 configuration ID.
 
+Epsilon 0 is left out of these averages. A bonus policy with epsilon 0 never
+explores at random, so the bonus alone drives exploration. It appears as a
+setting of its own, named pure, such as `Pure-epistemic b=1.0`, next to the
+averaged ones.
+
 Each bonus configuration is paired with the only epsilon-greedy configuration
 that shares its learning rate, epsilon and gamma. The differences below use
 only the seeds both have and subtract run by run, seed by seed.
 
 - `by_lr_epsilon/*/final_difference.png` shows one box per bonus strength `b`: the final success rate and TV error of the bonus minus those of its epsilon-greedy pair.
-- `by_learning_rate/lr_*/final_difference.png` does the same after averaging over epsilon. Each box is the bonus minus epsilon-greedy, both averaged over the same epsilon values, which equals the mean of the matched differences.
-- `by_learning_rate/<metric>.png` puts one panel per learning rate in a three-column grid for mean return, success rate, TV and KL error. Each policy setting is averaged over epsilon within each seed. The bands are 95% bootstrap intervals across seeds, and the y-axis is shared.
-- `<bonus>_vs_epsilon_greedy.png` shows the success rate difference between the bonus and epsilon-greedy for each learning rate. Each seed's difference averages all matched epsilon and `b` pairs. The left panel averages it over every checkpoint, so it rewards learning sooner. The right panel uses the final checkpoint. Grey dots are seeds. Blue markers are their mean with a 95% Student t interval. `All` averages each seed over learning rates. Its plotting function is `uqrl.evaluation.visualization.plot_paired_differences`.
+- `by_learning_rate/lr_*/final_difference.png` does the same after averaging over epsilon. Each box is the bonus minus epsilon-greedy, both averaged over the same epsilon values, which equals the mean of the matched differences. A bonus setting with epsilon 0 has no epsilon-greedy run at the same epsilon, so it is compared with epsilon-greedy averaged over its nonzero epsilon values.
+- `by_learning_rate/<metric>.png` puts one panel per learning rate in a three-column grid for mean return, success rate, TV and KL error. Each policy setting is averaged over its nonzero epsilon values within each seed, and epsilon 0 gets its own curve. The bands are 95% bootstrap intervals across seeds, and the y-axis is shared.
+- `<bonus>_vs_epsilon_greedy.png` shows the success rate difference between the bonus and epsilon-greedy for each learning rate. Each seed's difference averages all matched epsilon and `b` pairs. The left panel averages it over every checkpoint, so it rewards learning sooner. The right panel uses the final checkpoint. Grey dots are seeds. Blue markers are their mean with a 95% Student t interval. `All` averages each seed over learning rates. Its plotting function is `uqrl.evaluation.visualization.plot_paired_differences`. Epsilon 0 runs are not part of it, because epsilon-greedy has no run at epsilon 0.
+- `pure_<bonus>_vs_epsilon_greedy.png` is the same plot for the pure bonus policy, with epsilon 0. Each seed's difference is the pure policy minus epsilon-greedy averaged over epsilon, then averaged over `b`.
 
 All curves and final box plots outside `by_*` show up to six configurations.
 The report root ranks the entire selection. The `epsilon_greedy/` and

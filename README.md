@@ -35,17 +35,20 @@ The package is built on PyTorch and TensorDict. Every component reads and writes
 
 The GIF above shows the first four episodes of one training run. The agent starts with an empty Q-table, falls into three different holes and then reaches the goal for the first time. That demonstration uses deterministic ice so the paths are easy to follow. The experiment itself uses slippery ice.
 
-**Question.** Does exploring where the transition model is still uncertain make tabular Q-learning learn faster or better than plain ε-greedy exploration? Does it also give a better model of the dynamics?
+**Question.** Does exploring where the transition model is still uncertain make tabular Q-learning learn faster or better than plain ε-greedy exploration? Does it also give a better model of the dynamics? And can the uncertainty bonus replace random exploration altogether?
 
 **Setup** ([experiment.yaml](examples/frozen_lake/experiment.yaml)):
 
 - **Environment.** The 4×4 map `SFFF/FHFH/FFFH/HFFG` with slippery ice and at most 100 steps per episode. The intended move happens with probability 1/3.
 - **Learning.** Tabular Q-learning with γ = 0.99 and learning rates 0.05, 0.1 and 0.2.
-- **Policies.** ε-greedy, and an optimistic policy that adds β times the epistemic uncertainty of a Dirichlet posterior over next states (prior 1) to Q, for β ∈ {0.5, 1, 2.5}. Both use ε ∈ {0.05, 0.1, 0.2}. Both learn the same posterior; only the optimistic policy uses it to act.
-- **Budget.** 6 seeds and 50,000 training steps per run, for 36 configurations and 216 runs.
+- **Policies.** All three learn the same Dirichlet posterior over next states (prior 1). Only the last two use it to act.
+  - **ε-greedy**, with ε ∈ {0.05, 0.1, 0.2}.
+  - **Epistemic**: adds β times the epistemic uncertainty of the posterior to Q, with β ∈ {0.5, 1, 2.5}. It keeps the same ε values as ε-greedy.
+  - **Pure-epistemic**: the same bonus with ε = 0. It never picks an action at random, so the bonus alone drives exploration.
+- **Budget.** 6 seeds and 50,000 training steps per run, for 45 configurations and 270 runs.
 - **Evaluation.** Every 1,000 steps, 100 episodes with the greedy policy over Q, without any bonus.
 
-**Comparison.** Each bonus run is paired with the ε-greedy run that has the same learning rate, ε and seed. The differences below average those pairs over ε and β. The intervals are 95% Student t intervals across the 6 seeds.
+**Comparison.** Each epistemic run is paired with the ε-greedy run that has the same learning rate, ε and seed. The differences below average those pairs over ε and β. Pure-epistemic has no ε-greedy run at ε = 0. It is therefore paired by seed with ε-greedy averaged over its three ε values, and the differences average β. The ε = 0 runs are kept out of every average over ε. The intervals are 95% Student t intervals across the 6 seeds.
 
 ![Greedy success rate per learning rate, each policy averaged over epsilon](examples/frozen_lake/assets/results/success_rate_by_learning_rate.png)
 
@@ -53,13 +56,18 @@ The GIF above shows the first four episodes of one training run. The agent start
 
 **Results.**
 
-- **It learns sooner.** Averaged over all checkpoints, the bonus raises the greedy success rate by **+0.075 [+0.003, +0.146]** across learning rates. The effect is largest with the smallest learning rate: +0.12 [+0.02, +0.22] at 0.05, against +0.03 [−0.01, +0.07] at 0.2.
+- **It learns sooner.** Averaged over all checkpoints, the epistemic bonus raises the greedy success rate by **+0.075 [+0.003, +0.146]** across learning rates. The effect is largest with the smallest learning rate: +0.12 [+0.02, +0.22] at 0.05, against +0.03 [−0.01, +0.07] at 0.2.
 - **It does not raise the ceiling.** At the final checkpoint the gain is +0.035 [−0.008, +0.079] across learning rates. It is clear only at learning rate 0.05, at +0.11 [+0.005, +0.21]. At 0.1 and 0.2 both policies end near 0.65–0.70. The six best configurations all finish between 0.71 and 0.72, and one of them is ε-greedy.
-- **It learns a better model.** For the tracked transition (moving down from the start cell), the final TV distance between the posterior mean and the true dynamics is 0.020 with the bonus and 0.032 with ε-greedy. The paired difference is −0.012 [−0.022, −0.002], with the same estimate at every learning rate.
+- **It learns a better model.** For the tracked transition (moving down from the start cell), the final TV distance between the posterior mean and the true dynamics is 0.020 with the bonus and 0.032 with ε-greedy. The paired difference is −0.012 [−0.022, −0.002], with the same estimate at every learning rate. The KL divergence agrees: −0.010 [−0.018, −0.002].
+- **The bonus cannot replace random exploration.** At the final checkpoint pure-epistemic is clearly worse than ε-greedy at every learning rate. Its final success rate is 0.43 against 0.64, a paired difference of **−0.21 [−0.27, −0.16]**. Averaged over the learning curve it is −0.11 [−0.18, −0.04]. It keeps up for the first few thousand steps, then stalls: 0.35 at 10,000 steps and only 0.43 at 50,000. A larger bonus helps (0.31 with β = 0.5, 0.43 with β = 1 and 0.55 with β = 2.5), but none catches up. Its model of the tracked transition is no better than ε-greedy's either: +0.003 [−0.006, +0.012] in TV distance overall, and worse at learning rate 0.2, at +0.016 [+0.005, +0.027].
 
-![Transition TV error per learning rate, each policy averaged over epsilon](examples/frozen_lake/assets/results/transition_tv_by_learning_rate.png)
+![Seed-paired success difference between pure-epistemic and epsilon-greedy](examples/frozen_lake/assets/results/pure_epistemic_vs_epsilon_greedy.png)
 
-**Caveats.** Six seeds give wide intervals, and the results cover one small map and one tracked transition. The bonus helps most when Q-learning itself is slow, which suggests it mainly speeds up exploration. The [FrozenLake guide](examples/frozen_lake/README.md#read-the-comparison-plots) describes every figure in the report. To reproduce the results, run the commands in [Train once and compare saved results](#train-once-and-compare-saved-results).
+![Transition TV error per learning rate on a log scale, each policy averaged over epsilon](examples/frozen_lake/assets/results/transition_tv_by_learning_rate.png)
+
+The TV error is drawn on a log scale (`output.log_scale` in the YAML), so the late differences remain visible. The epistemic curves keep falling until the end. Most pure-epistemic curves level off early, which matches the stall in success rate.
+
+**Caveats.** Six seeds give wide intervals, and the results cover one small map and one tracked transition. The bonus helps most when Q-learning itself is slow, which suggests it mainly speeds up exploration. A likely reason for the pure-epistemic stall is that the bonus shrinks as the posterior concentrates. The policy then turns greedy over a Q-table that is still wrong and stops trying the actions that could correct it. We have not tested this explanation. The [FrozenLake guide](examples/frozen_lake/README.md#read-the-comparison-plots) describes every figure in the report. To reproduce the results, run the commands in [Train once and compare saved results](#train-once-and-compare-saved-results).
 
 ## Quick start
 
@@ -96,6 +104,7 @@ $$
 | --- | --- |
 | ε-greedy (`epsilon_greedy`) | With probability 0.2 the agent chooses at random. The estimator observes the transitions and the policy only queries Q. |
 | Uncertainty-aware policy | With `bonus: epistemic`, the policy queries the Dirichlet posterior and rewards actions by the information expected about their destinations. |
+| Pure-epistemic | The epistemic bonus with `epsilon: 0`. The policy never acts at random, so only the bonus explores. Comparison reports keep it apart from the averages over epsilon. |
 | Visits (optional) | With `bonus: count`, the policy uses $u=1/\sqrt{1+N(s,a)}$. It favours rarely tried actions. |
 
 Edit the `policy` list in [experiment.yaml](examples/frozen_lake/experiment.yaml) to choose which policies to run. The count variant is commented out.

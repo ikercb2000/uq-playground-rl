@@ -58,6 +58,7 @@ def test_all_artifacts_and_budget(tmp_path, config):
         "config.yaml", "history-seed-42.pt", "media-seed-42", "metrics.csv", "plots-seed-42",
     ]
     shared = {key: value for key, value in config.items() if key != "seed"}
+    shared["output"] = {**config["output"], "log_scale": []}  # Linear axes by default.
     assert yaml.safe_load((folder / "config.yaml").read_text()) == shared
     with (folder / "metrics.csv").open() as file:
         rows = list(csv.DictReader(file))
@@ -373,6 +374,43 @@ def test_validate_entire_plan_before_training(tmp_path, config, invalid, monkeyp
     assert not (tmp_path / "runs").exists()
 
 
+def test_log_scale_curves(tmp_path, config, monkeypatch):
+    from uqrl.utils.configuration import validate_config
+
+    config["output"]["log_scale"] = ["transition_tv", "unknown"]
+    with pytest.raises(ValueError, match="log_scale"):
+        validate_config(config)
+
+    compare = comparison_module()
+    rows = []
+    for approach, eps in (("epsilon_greedy", "0.1"), ("uncertainty_aware", "0.1"),
+                          ("epsilon_greedy", "0.2"), ("uncertainty_aware", "0.2")):
+        greedy = approach == "epsilon_greedy"
+        for seed in (1, 2):
+            for frame in (0, 10):
+                row = dict.fromkeys(compare.METRICS, str(0.5 / (frame + 1) + seed / 100))
+                row.update(config_id=f"{approach}-{eps}", seed=str(seed), frames=str(frame),
+                           total_frames="10", every_frames="10", approach=approach,
+                           learning_rate="0.1", epsilon=eps, bonus="" if greedy else "epistemic",
+                           beta="" if greedy else "1", gamma="0.99", prior="1",
+                           uq_enabled="True", transition="[0, 1, 4]")
+                rows.append(row)
+    scales = {}
+
+    def record_figure(figure, path, **kwargs):
+        scales[path] = {axis.get_yscale() for axis in figure.axes if axis.has_data()}
+
+    monkeypatch.setattr(compare.plt.Figure, "savefig", record_figure)
+    output = tmp_path / "report"
+    compare._report(output, rows, ["transition_tv", "epistemic"])
+    for folder in (output, output / "by_lr_epsilon" / "lr_0.1_eps_0.1",
+                   output / "by_learning_rate" / "lr_0.1"):
+        assert scales[folder / "transition_tv.png"] == {"log"}
+        assert scales[folder / "epistemic.png"] == {"log"}
+        assert scales[folder / "transition_kl.png"] == {"linear"}
+        assert scales[folder / "success_rate.png"] == {"linear"}
+
+
 def test_sweep_and_cached_comparison(tmp_path, config, monkeypatch):
     compare = comparison_module()
     from uqrl.experiments.__main__ import main
@@ -481,6 +519,33 @@ def test_sweep_and_cached_comparison(tmp_path, config, monkeypatch):
                          and r["seed"] == "42" and r["frames"] == "11")
                     for key in (pair["config_a"], pair["config_b"])]
             assert float(pair["success_rate_a_minus_b"]) == pytest.approx(a - b)
+
+
+def test_epsilon_zero_is_its_own_setting():
+    compare = comparison_module()
+    groups = {}
+    for approach, epsilons in (("epsilon_greedy", ("0.1", "0.2")),
+                               ("uncertainty_aware", ("0.0", "0.1", "0.2"))):
+        greedy = approach == "epsilon_greedy"
+        for eps in epsilons:
+            key = f"{approach}-{eps}"
+            row = dict.fromkeys(compare.METRICS, "0.5")
+            row.update(config_id=key, approach=approach, epsilon=eps, learning_rate="0.1",
+                       bonus="" if greedy else "epistemic", beta="" if greedy else "1",
+                       gamma="0.99", prior="1", uq_enabled="True", transition="[0, 1, 4]",
+                       success_rate=str(float(eps) + (0 if greedy else 0.5)))
+            groups[key] = {42: [row]}
+
+    averaged, matches = compare._average_epsilon(groups)
+    zero = "Pure-epistemic b=1"
+    assert set(averaged) == {compare.GREEDY, "Epistemic b=1", zero}
+    # Epsilon 0 stays out of the mean of the exploring setting.
+    assert float(averaged["Epistemic b=1"][42][0]["success_rate"]) == pytest.approx(0.65)
+    assert averaged["Epistemic b=1"][42][0]["epsilon"] == "mean"
+    assert float(averaged[zero][42][0]["success_rate"]) == pytest.approx(0.5)
+    assert averaged[zero][42][0]["epsilon"] == "0.0"
+    # Without an epsilon-greedy run at epsilon 0, it is compared with the mean over epsilon.
+    assert matches == {"Epistemic b=1": compare.GREEDY, zero: compare.GREEDY}
 
 
 def test_comparison_top_six_outside_filtered_folders(tmp_path, monkeypatch):

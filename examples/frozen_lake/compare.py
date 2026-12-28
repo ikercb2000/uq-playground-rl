@@ -13,11 +13,14 @@ from tempfile import TemporaryDirectory
 import torch
 import yaml
 from matplotlib import pyplot as plt
-from matplotlib.ticker import NullLocator
+from matplotlib.ticker import LogLocator, NullLocator
 
 from uqrl.evaluation.visualization import plot_learning_curve, plot_paired_differences
 from uqrl.experiments.plan import load_plan
-from uqrl.experiments.results import METRICS, config_id, latest_execution, reindex
+from uqrl.experiments.results import (
+    CONFIG, METRICS, PER_CONFIG, config_id, latest_execution, reindex,
+)
+from uqrl.utils.configuration import LOG_SCALE
 
 ROOT = Path(__file__).resolve().parent
 PROTOCOL = ("map", "is_slippery", "max_steps", "total_frames", "every_frames", "episodes")
@@ -57,9 +60,15 @@ def _label(row):
             f"[{row['config_id'][:6]}]")
 
 
-def _variant(row):
-    """Name the policy setting apart from learning rate and epsilon."""
-    name = GREEDY if row["approach"] == "epsilon_greedy" else row["bonus"].capitalize()
+def _variant(row, *, pure=False):
+    """Name the policy setting apart from learning rate and epsilon.
+
+    A pure policy has epsilon 0: a bonus alone drives its exploration.
+    """
+    if row["approach"] == "epsilon_greedy":
+        name = "Greedy" if pure else GREEDY
+    else:
+        name = f"Pure-{row['bonus']}" if pure else row["bonus"].capitalize()
     return f"{name} b={row['beta']}" if row["beta"] else name
 
 
@@ -86,17 +95,25 @@ def _setting(row):
     return row["setting"]
 
 
+def _explores(row):
+    """Epsilon 0 means no random exploration: only the bonus drives exploration."""
+    return row["epsilon"] == "mean" or float(row["epsilon"]) > 0
+
+
 def _average_epsilon(groups):
     """Average each policy setting over epsilon, checkpoint by checkpoint within each seed.
 
-    Only seeds shared by all of a setting's epsilon values are kept. A bonus setting
-    is matched with the epsilon-greedy setting that has the same gamma and epsilon
-    values. Its difference at a shared seed is then the mean of the matched differences.
+    Only seeds shared by all of a setting's epsilon values are kept. Epsilon 0 is not
+    averaged with the others: it is a setting of its own, a policy without random
+    exploration. A setting is matched with the epsilon-greedy setting that has the same
+    gamma and epsilon values. A setting at epsilon 0 without such a match is compared
+    with the epsilon-greedy setting averaged over its nonzero epsilon values. The
+    difference at a shared seed is then the mean of the matched differences.
     """
     settings = defaultdict(list)
     for key, runs in groups.items():
         row = next(iter(runs.values()))[0]
-        settings[tuple(row[k] for k in SETTING)].append(key)
+        settings[(*(row[k] for k in SETTING), _explores(row))].append(key)
     varying = [k for k in ("gamma", "prior", "uq_enabled")
                if len({setting[SETTING.index(k)] for setting in settings}) > 1]
     averaged, info = {}, {}
@@ -105,12 +122,14 @@ def _average_epsilon(groups):
         if not seeds:
             continue
         first = groups[keys[0]][seeds[0]][0]
-        name = " ".join([_variant(first), *(f"{k}={first[k]}" for k in varying)])
+        name = " ".join([_variant(first, pure=not setting[-1]),
+                         *(f"{k}={first[k]}" for k in varying)])
+        epsilon = "mean" if setting[-1] else first["epsilon"]
         runs = {}
         for seed in seeds:
             runs[seed] = []
             for checkpoint in zip(*(groups[key][seed] for key in keys)):
-                row = {**checkpoint[0], "config_id": name, "setting": name, "epsilon": "mean"}
+                row = {**checkpoint[0], "config_id": name, "setting": name, "epsilon": epsilon}
                 for metric in METRICS[2:]:
                     values = [r[metric] for r in checkpoint]
                     # Keep text like results.csv, so a zero still counts as present.
@@ -122,9 +141,13 @@ def _average_epsilon(groups):
     greedy = [name for name, (setting, _) in info.items() if setting[0] == "epsilon_greedy"]
     matches = {}
     for name, (setting, epsilons) in info.items():
-        candidates = [g for g in greedy
-                      if info[g][0][gamma] == setting[gamma] and info[g][1] == epsilons]
-        if setting[0] != "epsilon_greedy" and len(candidates) == 1:
+        if setting[0] == "epsilon_greedy":
+            continue
+        same = [g for g in greedy if info[g][0][gamma] == setting[gamma]]
+        candidates = [g for g in same if info[g][1] == epsilons]
+        if not candidates and not setting[-1]:
+            candidates = [g for g in same if info[g][0][-1]]
+        if len(candidates) == 1:
             matches[name] = candidates[0]
     return averaged, matches
 
@@ -167,7 +190,7 @@ def _pairs(final):
     return rows
 
 
-def _top_plots(output, groups, frames, summary, *, approach=None):
+def _top_plots(output, groups, frames, summary, *, approach=None, log_scale=()):
     """Use one ranking for every curve and box plot in this scope."""
     top = sorted(summary, key=lambda row: (-row["success_rate_mean"], row["config_id"]))[:6]
     selected = {row["config_id"]: groups[row["config_id"]] for row in top}
@@ -176,10 +199,10 @@ def _top_plots(output, groups, frames, summary, *, approach=None):
         title = f"{APPROACHES.get(approach, approach)} | {title}"
     output.mkdir(parents=True, exist_ok=True)
     _write(output / "top_6.csv", top)
-    _plots(output, selected, frames, title=title)
+    _plots(output, selected, frames, title=title, log_scale=log_scale)
 
 
-def _plots(output, groups, frames, *, title, label=_label):
+def _plots(output, groups, frames, *, title, label=_label, log_scale=()):
     output.mkdir(parents=True, exist_ok=True)
     metadata = [next(iter(runs.values()))[0] for runs in groups.values()]
     labels = {row["config_id"]: f"{label(row)} n={len(groups[row['config_id']])}"
@@ -199,15 +222,17 @@ def _plots(output, groups, frames, *, title, label=_label):
             )
             lines.append(axis.lines[-1])
         axis.set_title(title, loc="left")
+        if metric in log_scale:
+            axis.set_yscale("log")
         axis.legend(lines, list(labels.values()), loc="center left",
                     bbox_to_anchor=(1, 0.5), fontsize=8)
         figure.savefig(output / f"{metric}.png", dpi=160)
         plt.close(figure)
 
-    _final_plot(output, groups, labels, metrics, title)
+    _final_plot(output, groups, labels, metrics, title, log_scale)
 
 
-def _final_plot(output, groups, labels, metrics, title):
+def _final_plot(output, groups, labels, metrics, title, log_scale=()):
     final_metrics = ["success_rate"]
     if "transition_tv" in metrics:
         final_metrics.append("transition_tv")
@@ -223,6 +248,10 @@ def _final_plot(output, groups, labels, metrics, title):
                      manage_ticks=axis is axes[0, 0])
         axis.yaxis.set_minor_locator(NullLocator())
         axis.set_xlabel(CURVES[key])
+        if key in log_scale:
+            axis.set_xscale("log")
+            # Label only 2 and 5 within a decade, so the wide labels do not overlap.
+            axis.xaxis.set_minor_locator(LogLocator(subs=(2, 5)))
     axes[0, 0].invert_yaxis()
     figure.savefig(output / "final_performance.png", dpi=160)
     plt.close(figure)
@@ -267,7 +296,7 @@ def _difference_plot(output, groups, baselines, title, label=None):
     plt.close(figure)
 
 
-def _lr_grid(output, averaged, frames):
+def _lr_grid(output, averaged, frames, log_scale=()):
     """One panel per learning rate, with each setting averaged over epsilon."""
     lrs = sorted(averaged)
     rows = [next(iter(runs.values()))[0]
@@ -284,7 +313,8 @@ def _lr_grid(output, averaged, frames):
     for metric in metrics:
         figure, axes = plt.subplots(nrows, ncols, squeeze=False, sharey=True,
                                     figsize=(4.6 * ncols, 3.4 * nrows + 0.5), layout="constrained")
-        figure.suptitle(f"{CURVES[metric]} | Mean over epsilon values, paired by seed")
+        figure.suptitle(f"{CURVES[metric]} | Mean over nonzero epsilon values, "
+                         "paired by seed")
         handles = {}
         for index, (axis, lr) in enumerate(zip(axes.flat, lrs)):
             counts = set()
@@ -298,6 +328,8 @@ def _lr_grid(output, averaged, frames):
             if not counts:
                 continue
             axis.get_legend().remove()
+            if metric in log_scale:
+                axis.set_yscale("log")
             n = "-".join(str(c) for c in sorted({min(counts), max(counts)}))
             axis.set_title(f"Learning rate {lr} | n={n}", loc="left")
             if index % ncols:
@@ -316,31 +348,39 @@ def _lr_grid(output, averaged, frames):
         plt.close(figure)
 
 
-def _bonus_effects(output, groups, summary, baselines):
+def _bonus_effects(output, groups, summary, baselines, averaged):
     """Seed-paired success difference of each bonus against epsilon-greedy, by learning rate.
 
-    Each seed's difference averages every matched (epsilon, beta) pair. The pooled
-    row averages each seed over learning rates.
+    With exploration, each seed's difference averages every matched (epsilon, beta)
+    pair. At epsilon 0 there is no epsilon-greedy run with the same epsilon, so the
+    baseline is epsilon-greedy averaged over epsilon and the difference averages beta.
+    The pooled row averages each seed over learning rates.
     """
     metadata = {row["config_id"]: row for row in summary}
     bonuses = defaultdict(lambda: defaultdict(list))
     for key, base in baselines.items():
         row = metadata[key]
-        bonuses[row["bonus"]][float(row["learning_rate"])].append((key, base))
+        bonuses[row["bonus"], True][float(row["learning_rate"])].append(
+            (groups[key], groups[base]))
+    for lr, (subset, matches) in averaged.items():
+        for name, base in matches.items():
+            row = next(iter(subset[name].values()))[0]
+            if not _explores(row):
+                bonuses[row["bonus"], False][lr].append((subset[name], subset[base]))
     total = int(summary[0]["total_frames"])
     panels = {
         "Mean over the learning curve": lambda run: mean(float(r["success_rate"]) for r in run),
         f"Final checkpoint ({total:,} frames)": lambda run: float(run[-1]["success_rate"]),
     }
-    for bonus, by_lr in bonuses.items():
+    for (bonus, explores), by_lr in bonuses.items():
         tables = []
         for score in panels.values():
             seeds = {}
             for lr in sorted(by_lr):
-                shared = _shared(*(groups[k] for pair in by_lr[lr] for k in pair))
+                shared = _shared(*(runs for pair in by_lr[lr] for runs in pair))
                 if shared:
-                    seeds[lr] = {s: mean(score(groups[k][s]) - score(groups[b][s])
-                                         for k, b in by_lr[lr]) for s in shared}
+                    seeds[lr] = {s: mean(score(a[s]) - score(b[s]) for a, b in by_lr[lr])
+                                 for s in shared}
             rows = {str(lr): torch.tensor(list(d.values())) for lr, d in seeds.items()}
             common = _shared(*seeds.values()) if len(seeds) > 1 else []
             if common:
@@ -350,9 +390,16 @@ def _bonus_effects(output, groups, summary, baselines):
             continue
         figure, axes = plt.subplots(1, 2, sharex=True, sharey=True, layout="constrained",
                                     figsize=(11, 1.6 + 0.7 * len(tables[0])))
-        name = bonus.capitalize()
-        figure.suptitle(f"{name} bonus vs {GREEDY} | Same learning rate and epsilon, "
+        name = bonus.capitalize() if explores else f"Pure-{bonus}"
+        if explores:
+            suptitle = (f"{name} bonus vs {GREEDY} | Same learning rate and epsilon, "
                         "averaged over epsilon and b")
+            filename = f"{bonus}_vs_epsilon_greedy.png"
+        else:
+            suptitle = (f"{name} vs {GREEDY} | Same learning rate, {GREEDY} averaged "
+                        "over epsilon, bonus averaged over b")
+            filename = f"pure_{bonus}_vs_epsilon_greedy.png"
+        figure.suptitle(suptitle)
         for axis, title, rows in zip(axes, panels, tables):
             plot_paired_differences(
                 rows, ax=axis, pooled="All" if "All" in rows else None, ylabel="Learning rate",
@@ -363,11 +410,11 @@ def _bonus_effects(output, groups, summary, baselines):
         axes[1].set_ylabel("")
         handles, labels = axes[0].get_legend_handles_labels()
         figure.legend(handles, labels, loc="outside lower center", ncols=2)
-        figure.savefig(output / f"{bonus}_vs_epsilon_greedy.png", dpi=160)
+        figure.savefig(output / filename, dpi=160)
         plt.close(figure)
 
 
-def _report(output, rows):
+def _report(output, rows, log_scale=()):
     rows.sort(key=lambda r: (
         r["approach"], float(r["learning_rate"]), float(r["epsilon"]),
         r["bonus"], float(r["beta"] or 0), r["config_id"], int(r["seed"]), int(r["frames"]),
@@ -390,9 +437,8 @@ def _report(output, rows):
     if len(groups) > 1:
         _write(output / "pairwise.csv", _pairs(final))
     frames = torch.tensor(expected)
-    _top_plots(output, groups, frames, summary)
+    _top_plots(output, groups, frames, summary, log_scale=log_scale)
     baselines = _baselines(summary)
-    _bonus_effects(output, groups, summary, baselines)
 
     approaches = defaultdict(list)
     by_lr = defaultdict(dict)
@@ -408,35 +454,54 @@ def _report(output, rows):
 
     for approach, subset in approaches.items():
         if 1 < len(subset) < len(groups):
-            _top_plots(output / approach, groups, frames, subset, approach=approach)
+            _top_plots(output / approach, groups, frames, subset, approach=approach,
+                       log_scale=log_scale)
     for (lr, eps), subset in by_pair.items():
         title = f"Learning rate {lr} | Epsilon {eps}"
-        _plots(output / "by_lr_epsilon" / f"lr_{lr}_eps_{eps}", subset, frames, title=title)
+        _plots(output / "by_lr_epsilon" / f"lr_{lr}_eps_{eps}", subset, frames, title=title,
+               log_scale=log_scale)
         _difference_plot(output / "by_lr_epsilon" / f"lr_{lr}_eps_{eps}", subset, baselines, title)
     averaged = {}
     if len(by_lr) > 1 or len(by_eps) > 1:
         averaged = {lr: _average_epsilon(subset) for lr, subset in by_lr.items()}
+    _bonus_effects(output, groups, summary, baselines, averaged)
     if len(by_lr) > 1:
-        _lr_grid(output / "by_learning_rate", {lr: a for lr, (a, _) in averaged.items()}, frames)
+        _lr_grid(output / "by_learning_rate", {lr: a for lr, (a, _) in averaged.items()}, frames,
+                 log_scale)
     # Averaging over epsilon differs from the pairs only when epsilon varies.
     if len(by_eps) > 1:
         for lr, (subset, matches) in averaged.items():
             folder = output / "by_learning_rate" / f"lr_{lr}"
-            title = f"Learning rate {lr} | Mean over epsilon"
-            _plots(folder, subset, frames, title=title, label=_setting)
+            title = f"Learning rate {lr} | Mean over nonzero epsilon"
+            _plots(folder, subset, frames, title=title, label=_setting, log_scale=log_scale)
             _difference_plot(folder, subset, matches, title, label=_setting)
     # Holding epsilon fixed differs from the pairs only when the learning rate varies.
     if len(by_lr) > 1:
         for eps, subset in by_eps.items():
             _plots(output / "by_epsilon" / f"eps_{eps}", subset, frames,
-                   title=f"Epsilon {eps}")
+                   title=f"Epsilon {eps}", log_scale=log_scale)
 
 
-def compare(root: Path, seeds=None, config_ids=None, *, plan=None) -> Path:
+def _saved_log_scale(root):
+    """Curves the execution's saved configurations ask to draw on a log y-axis."""
+    chosen = set()
+    for path in (root / PER_CONFIG).glob(f"*/{CONFIG}"):
+        output = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("output") or {}
+        chosen.update(output.get("log_scale") or [])
+    return [metric for metric in LOG_SCALE if metric in chosen]
+
+
+def compare(root: Path, seeds=None, config_ids=None, *, plan=None, log_scale=None) -> Path:
     """Report on one execution in root/comparison, replacing any earlier report.
 
-    Read only results.csv. Separate unlike environments and evaluation schedules.
+    Read results.csv for the data. Separate unlike environments and evaluation
+    schedules. Without log_scale, use output.log_scale from the plan, or else from
+    the configurations saved in the execution.
     """
+    if log_scale is None:
+        log_scale = plan[0]["output"]["log_scale"] if plan else _saved_log_scale(root)
+    if unknown := set(log_scale) - set(LOG_SCALE):
+        raise ValueError(f"Unknown log_scale curves: {sorted(unknown)}")
     table = root / "results.csv"
     if not table.exists():
         raise FileNotFoundError(f"Missing {table}. Run experiments or import histories with --reindex.")
@@ -473,7 +538,8 @@ def compare(root: Path, seeds=None, config_ids=None, *, plan=None) -> Path:
     with TemporaryDirectory(dir=root, prefix=".comparison-") as temp:
         staging = Path(temp) / output.name
         for i, rows in enumerate(protocols.values(), start=1):
-            _report(staging if len(protocols) == 1 else staging / f"protocol_{i}", rows)
+            _report(staging if len(protocols) == 1 else staging / f"protocol_{i}", rows,
+                    log_scale)
         if output.exists():
             shutil.rmtree(output)
         staging.rename(output)
@@ -488,6 +554,9 @@ def main() -> None:
     parser.add_argument("--config", type=Path, help="Compare only the runs in this YAML plan")
     parser.add_argument("--seeds", nargs="+", type=int)
     parser.add_argument("--config-ids", nargs="+")
+    parser.add_argument("--log-scale", nargs="*", choices=LOG_SCALE, metavar="CURVE",
+                        help="Curves with a log y-axis, overriding output.log_scale "
+                             "(none: all linear)")
     parser.add_argument("--reindex", action="store_true", help="Rebuild results.csv from saved runs first")
     args = parser.parse_args()
     try:
@@ -498,7 +567,7 @@ def main() -> None:
         root = root / args.execution if args.execution else latest_execution(root)
         if args.reindex:
             reindex(root)
-        print(compare(root, args.seeds, args.config_ids, plan=plan))
+        print(compare(root, args.seeds, args.config_ids, plan=plan, log_scale=args.log_scale))
     except (ValueError, TypeError, FileNotFoundError, yaml.YAMLError) as error:
         parser.error(str(error))
 

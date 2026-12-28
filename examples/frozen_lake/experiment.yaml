@@ -21,7 +21,7 @@ policy:
   - name: optimistic
     bonus: epistemic
     beta: [0.5, 1, 2.5]
-    epsilon: [0.05, 0.1, 0.2]
+    epsilon: [0, 0.05, 0.1, 0.2]
 
 #  - name: optimistic
 #    bonus: count
@@ -44,3 +44,7 @@ uncertainty:
 output:
   plots: mean  # mean, per_seed, or false
   gif: false
+  # Comparison curves drawn on a log y-axis. Errors and uncertainty shrink by orders
+  # of magnitude. Options: success_rate, mean_return, mean_episode_length, visits,
+  # epistemic, transition_tv, transition_kl. Use [] for linear axes everywhere.
+  log_scale: [transition_tv, transition_kl, epistemic]
