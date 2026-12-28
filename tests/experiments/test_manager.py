@@ -15,18 +15,25 @@ from uqrl.experiments import ExperimentManager
 from uqrl.experiments.artifacts import save_rollout
 from uqrl.experiments.plan import load_plan
 from uqrl.experiments.progress import _checkpoints
-from uqrl.experiments.results import reindex
+from uqrl.experiments.results import reindex, run_folder
+from uqrl.experiments.runner import run_plan
 
 
 @pytest.fixture
 def config():
-    path = Path(__file__).parents[2] / "examples" / "frozen_lake" / "experiment.yaml"
-    data = load_plan(path)[0]
-    data["environment"].update(desc=["SFG"], max_steps=5, is_slippery=True)
-    data["uncertainty"]["transition"] = [0, 2, 1]
-    data["training"]["total_frames"] = 11
-    data["evaluation"].update(every_frames=5, episodes=2)
-    return data
+    # Keep tests independent of the user's sweep, seeds and output directory.
+    return {
+        "name": "test", "output_dir": "runs", "seed": 42,
+        "environment": {"name": "frozen_lake", "desc": ["SFG"], "max_steps": 5,
+                        "is_slippery": True},
+        "algorithm": {"name": "tabular_q_learning", "learning_rate": 0.5, "gamma": 0.99},
+        "policy": {"name": "epsilon_greedy", "epsilon": 0.2},
+        "uncertainty": {"name": "dirichlet", "enabled": True, "prior": 1.0,
+                        "transition": [0, 2, 1]},
+        "training": {"total_frames": 11},
+        "evaluation": {"every_frames": 5, "episodes": 2},
+        "output": {"plots": True, "gif": True, "images": True},
+    }
 
 
 def manager(tmp_path, config):
@@ -87,6 +94,73 @@ def test_invalid_config_fails_before_training(tmp_path, config):
 def read_csv(path):
     with path.open(newline="") as file:
         return list(csv.DictReader(file))
+
+
+def test_parallel_cli_matches_serial_and_reuses_history(tmp_path, config, monkeypatch, capsys):
+    from uqrl.experiments.__main__ import main
+
+    config["seed"] = [42, 43]
+    config["policy"] = [config["policy"], {"name": "optimistic", "beta": 1, "epsilon": 0.1}]
+    config["output"]["gif"] = False
+    path = tmp_path / "small.yaml"
+    path.write_text(yaml.safe_dump(config))
+    runs = ExperimentManager.plan(path)
+    cached = runs[0].run() / "history.pt"
+    timestamp = cached.stat().st_mtime_ns
+    monkeypatch.setattr("sys.argv", ["run", str(path), "--workers", "2"])
+    main()
+    assert "[4/4]" in capsys.readouterr().out
+    assert cached.stat().st_mtime_ns == timestamp
+    root = tmp_path / "runs"
+    parallel = read_csv(root / "results.csv")
+    assert len(parallel) == 16
+    assert len({(r["config_id"], r["seed"], r["frames"]) for r in parallel}) == 16
+
+    for run in runs:
+        run.config["output_dir"] = "serial"
+        run.config["output"]["plots"] = False
+    for folder in run_plan(runs):
+        matching = root / folder.relative_to(tmp_path / "serial")
+        assert (matching / "media" / "final.png").is_file()
+        assert (matching / "plots" / "learning.png").is_file()
+        assert (matching / "metrics.csv").read_bytes() == (folder / "metrics.csv").read_bytes()
+        torch.testing.assert_close(
+            torch.load(matching / "history.pt", weights_only=True),
+            torch.load(folder / "history.pt", weights_only=True),
+            rtol=0, atol=0,
+        )
+
+    def key(row):
+        return row["config_id"], row["seed"], row["frames"]
+
+    serial = read_csv(tmp_path / "serial" / "results.csv")
+    assert sorted(parallel, key=key) == sorted(serial, key=key)
+
+
+def test_parallel_worker_error_identifies_run(tmp_path, config):
+    config["output"].update(plots=False, images=False, gif=False)
+    path = manager(tmp_path, config).path
+    runs = ExperimentManager.plan(path, seeds=[42, 43])
+    root = tmp_path / "runs"
+    run_folder(root, runs[0].config).mkdir(parents=True)
+    with pytest.raises(ValueError, match="Incomplete run directory") as error:
+        list(run_plan(runs, workers=2))
+    assert "seed 42" in error.value.__notes__[-1]
+    assert {row["seed"] for row in read_csv(root / "results.csv")} == {"43"}
+
+
+def test_workers_flag_validation_and_preview(tmp_path, config, monkeypatch):
+    from uqrl.experiments.__main__ import main
+
+    path = manager(tmp_path, config).path
+    args = ["run", str(path), "--dry-run", "--seeds", "42", "43", "--workers"]
+    monkeypatch.setattr("sys.argv", [*args, "0"])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    monkeypatch.setattr("sys.argv", [*args, "2"])
+    main()
+    assert not (tmp_path / "runs").exists()
 
 
 def comparison_module():

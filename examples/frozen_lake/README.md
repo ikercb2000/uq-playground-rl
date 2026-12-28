@@ -9,17 +9,36 @@
 ## Configured experiments
 
 [experiment.yaml](experiment.yaml) defines both policies, the six seeds and
-the shared training and evaluation settings. The default plan has 12 runs.
+the shared training and evaluation settings. With five learning rates, three
+epsilons per policy and three optimistic beta values, the plan contains
+5 × (3 + 3 × 3) × 6 = 360 runs. Use the preview to check the count after edits.
 Run these commands from the repository root with Poetry installed.
 
 ```bash
 PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment.yaml --dry-run
-PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment.yaml
+PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment.yaml --workers 6
 PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --config examples/frozen_lake/experiment.yaml
 ```
 
 The preview lists all requested runs, including cached ones, without training
 or writing results. The runner validates the full plan before starting.
+
+### Parallel runs
+
+`--workers 6` schedules up to six independent configuration and seed pairs
+at a time. The default is 1. Each worker uses a single PyTorch thread for
+CPU operations and renders figures in the background. Reduce the worker
+count if memory is tight. The terminal prints progress and folder paths in
+completion order, including reused runs.
+
+Each run saves its own history and updates the shared CSV under a file lock.
+CSV row order can change between runs. Match rows by configuration ID, seed
+and frame. Ctrl+C stops scheduling new work and lets active workers finish.
+Repeat the command to reuse completed runs, even with a different worker count.
+The comparison command remains a separate step.
+
+### Python API
+
 In Python, each manager represents one resolved configuration and seed.
 
 ```python

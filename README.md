@@ -15,12 +15,12 @@ You need Python `>=3.13,<4` and Poetry 2. Run the commands from the repository r
 
 ```bash
 poetry install --no-root
-PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment.yaml --seeds 42
+PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment.yaml --seeds 42 --epsilons 0.1 --learning-rates 0.1
 ```
 
 In PowerShell, set `$env:PYTHONPATH = "src"` and run the second command starting from `poetry run`.
 
-This quick start runs both policies with seed 42. The terminal prints each new or reused folder under `examples/frozen_lake/runs/`. Each run trains for 50,000 transitions and evaluates 100 episodes at the start and every 1,000 steps. Omit `--seeds 42` to run the six seeds in the YAML.
+This quick start runs both policies with seed 42, one epsilon and one learning rate, retaining all configured beta values. The terminal prints each new or reused folder under `examples/frozen_lake/runs/`. Each run trains for 50,000 transitions and evaluates 100 episodes at the start and every 1,000 steps.
 
 | Run file | What you can inspect |
 | --- | --- |
@@ -58,11 +58,11 @@ The YAML defines the full experiment. Use a list for any scalar hyperparameter t
 
 ```bash
 PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment.yaml --dry-run
-PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment.yaml
+PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment.yaml --workers 6
 PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --config examples/frozen_lake/experiment.yaml
 ```
 
-Every run contributes one row per checkpoint to `runs/results.csv`. The comparison command reads that table without training. With `--config` it selects the exact configuration and seed pairs in the YAML. Omit the flag to compare the entire archive. See the [FrozenLake guide](examples/frozen_lake/README.md#run-a-grid-of-configurations) for variants, grids and importing older runs.
+Use [`--workers`](examples/frozen_lake/README.md#parallel-runs) to run independent configuration and seed pairs in parallel. The default is one process. Every run contributes one row per checkpoint to `runs/results.csv`. The comparison command reads that table without training. With `--config` it selects the exact configuration and seed pairs in the YAML. Omit the flag to compare the entire archive. See the [FrozenLake guide](examples/frozen_lake/README.md#run-a-grid-of-configurations) for variants, grids and importing older runs.
 
 ![Comparison of the policies during training on FrozenLake](examples/frozen_lake/assets/plots/comparison.png)
 

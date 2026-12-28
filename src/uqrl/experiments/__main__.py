@@ -6,6 +6,7 @@ import yaml
 
 from .manager import ExperimentManager
 from .results import config_id
+from .runner import run_plan
 
 
 def main() -> None:
@@ -14,8 +15,11 @@ def main() -> None:
     parser.add_argument("--seeds", nargs="+", type=int)
     parser.add_argument("--epsilons", nargs="+", type=float)
     parser.add_argument("--learning-rates", nargs="+", type=float)
+    parser.add_argument("--workers", type=int, default=1, help="Concurrent CPU processes (default 1)")
     parser.add_argument("--dry-run", action="store_true", help="List runs without writing files")
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be a positive integer.")
     try:
         runs = ExperimentManager.plan(
             args.config, seeds=args.seeds, epsilons=args.epsilons, learning_rates=args.learning_rates
@@ -33,8 +37,9 @@ def main() -> None:
     if args.dry_run:
         print(yaml.safe_dump(groups, sort_keys=False, default_flow_style=None))
         return
-    for run in runs:
-        print(run.run(), flush=True)
+    print(f"Using up to {min(args.workers, len(runs))} workers", flush=True)
+    for completed, folder in enumerate(run_plan(runs, args.workers), start=1):
+        print(f"[{completed}/{len(runs)}] {folder}", flush=True)
 
 
 if __name__ == "__main__":
