@@ -1,6 +1,7 @@
 """Run a configured online experiment and keep its results together."""
 
 import csv
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -56,7 +57,10 @@ class ExperimentManager:
         configs = load_plan(Path(yaml_path), **overrides)
         return [cls(yaml_path, config=cfg) for cfg in configs]
 
-    def run(self, *, run_id: str | None = None, reuse: bool = False) -> Path:
+    def run(
+        self, *, run_id: str | None = None, reuse: bool = False,
+        on_checkpoint: Callable[[int], None] | None = None,
+    ) -> Path:
         """Run an experiment and save the requested figures and media.
 
         Parameters
@@ -66,6 +70,8 @@ class ExperimentManager:
             the effective configuration and seed and reuse existing results.
         reuse : bool, optional
             Allow reuse also when supplying an explicit run_id.
+        on_checkpoint : callable, optional
+            Report training frames after each evaluation on a fresh run.
         """
         cfg = validate_config(self.config)
         if run_id is not None and (
@@ -83,9 +89,9 @@ class ExperimentManager:
                 reuse = True
             else:
                 folder = root / cfg["name"] / run_id
-            return self._execute(root, folder, reuse, indexed == folder)
+            return self._execute(root, folder, reuse, indexed == folder, on_checkpoint)
 
-    def _execute(self, root: Path, folder: Path, reuse: bool, indexed: bool) -> Path:
+    def _execute(self, root: Path, folder: Path, reuse: bool, indexed: bool, on_checkpoint) -> Path:
         cfg = self.config
         cached = folder.exists()
         if cached:
@@ -115,7 +121,7 @@ class ExperimentManager:
                             yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8"
                         )
                         torch.default_generator.manual_seed(cfg["seed"])
-                        history = self._run(staging, env, test_env)
+                        history = self._run(staging, env, test_env, on_checkpoint)
                         staging.rename(folder)
                 if not cached or not indexed:
                     results.register(root, folder, saved if cached else cfg, history)
@@ -126,7 +132,7 @@ class ExperimentManager:
             test_env.close()
 
     def _run(
-        self, folder: Path, env: FrozenLakeEnv, test_env: FrozenLakeEnv
+        self, folder: Path, env: FrozenLakeEnv, test_env: FrozenLakeEnv, on_checkpoint=None
     ) -> dict[str, torch.Tensor]:
         cfg = self.config
         training, evaluation = cfg["training"], cfg["evaluation"]
@@ -198,6 +204,8 @@ class ExperimentManager:
                 for key, value in entropy_decomposition(alpha).items():
                     row[key] = value.item()
             rows.append(row)
+            if on_checkpoint is not None:
+                on_checkpoint(frame)
             if frame == training["total_frames"]:
                 break
             steps = min(evaluation["every_frames"], training["total_frames"] - frame)

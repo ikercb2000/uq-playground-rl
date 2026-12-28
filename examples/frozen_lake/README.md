@@ -28,8 +28,21 @@ or writing results. The runner validates the full plan before starting.
 `--workers 6` schedules up to six independent configuration and seed pairs
 at a time. The default is 1. Each worker uses a single PyTorch thread for
 CPU operations and renders figures in the background. Reduce the worker
-count if memory is tight. The terminal prints progress and folder paths in
-completion order, including reused runs.
+count if memory is tight.
+
+The terminal shows the number of completed runs and configurations, elapsed
+wall time and an estimated time remaining (ETA). The estimate uses the average
+rate of completed runs, including reused ones. It can fluctuate early in a
+sweep or when the cost of each run changes.
+
+Each active configuration shows its parameters, progress across seeds,
+completed seed count and elapsed time since its first seed was scheduled.
+The bar includes training frames from the latest evaluation checkpoints and
+reserves 100% for when every seed has finished saving its outputs. Workers
+only report at evaluation checkpoints. The parent refreshes once per second
+during parallel training and prints a summary when each configuration finishes.
+Redirected output gets a plain line per run with its folder path. Use
+`--no-progress` for the original counter and paths without timing or live bars.
 
 Each run saves its own history and updates the shared CSV under a file lock.
 CSV row order can change between runs. Match rows by configuration ID, seed

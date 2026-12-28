@@ -7,6 +7,7 @@ import yaml
 from .manager import ExperimentManager
 from .results import config_id
 from .runner import run_plan
+from .terminal import SweepProgress
 
 
 def main() -> None:
@@ -16,6 +17,7 @@ def main() -> None:
     parser.add_argument("--epsilons", nargs="+", type=float)
     parser.add_argument("--learning-rates", nargs="+", type=float)
     parser.add_argument("--workers", type=int, default=1, help="Concurrent CPU processes (default 1)")
+    parser.add_argument("--no-progress", action="store_true", help="Only print completed run paths")
     parser.add_argument("--dry-run", action="store_true", help="List runs without writing files")
     args = parser.parse_args()
     if args.workers < 1:
@@ -38,8 +40,14 @@ def main() -> None:
         print(yaml.safe_dump(groups, sort_keys=False, default_flow_style=None))
         return
     print(f"Using up to {min(args.workers, len(runs))} workers", flush=True)
-    for completed, folder in enumerate(run_plan(runs, args.workers), start=1):
-        print(f"[{completed}/{len(runs)}] {folder}", flush=True)
+    progress = None if args.no_progress else SweepProgress(runs)
+    try:
+        for completed, folder in enumerate(run_plan(runs, args.workers, progress=progress), start=1):
+            if progress is None:
+                print(f"[{completed}/{len(runs)}] {folder}", flush=True)
+    finally:
+        if progress:
+            progress.close()
 
 
 if __name__ == "__main__":

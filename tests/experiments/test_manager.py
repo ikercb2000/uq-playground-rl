@@ -17,6 +17,7 @@ from uqrl.experiments.plan import load_plan
 from uqrl.experiments.progress import _checkpoints
 from uqrl.experiments.results import reindex, run_folder
 from uqrl.experiments.runner import run_plan
+from uqrl.experiments.terminal import SweepProgress
 
 
 @pytest.fixture
@@ -107,9 +108,14 @@ def test_parallel_cli_matches_serial_and_reuses_history(tmp_path, config, monkey
     runs = ExperimentManager.plan(path)
     cached = runs[0].run() / "history.pt"
     timestamp = cached.stat().st_mtime_ns
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setenv("TERM", "xterm")
     monkeypatch.setattr("sys.argv", ["run", str(path), "--workers", "2"])
     main()
-    assert "[4/4]" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "[4/4]" in output and "2/2 configs" in output
+    assert output.count("2/2 seeds") == 2
+    assert "Done  #1 separate" in output and "Done  #2 count" in output
     assert cached.stat().st_mtime_ns == timestamp
     root = tmp_path / "runs"
     parallel = read_csv(root / "results.csv")
@@ -135,6 +141,54 @@ def test_parallel_cli_matches_serial_and_reuses_history(tmp_path, config, monkey
 
     serial = read_csv(tmp_path / "serial" / "results.csv")
     assert sorted(parallel, key=key) == sorted(serial, key=key)
+
+
+def test_live_progress_interleaved_and_throttled(tmp_path, config, monkeypatch, capsys):
+    from uqrl.experiments import terminal
+
+    now = 0.0
+    monkeypatch.setattr(terminal, "monotonic", lambda: now)
+    monkeypatch.setenv("COLUMNS", "120")
+    path = manager(tmp_path, config).path
+    runs = ExperimentManager.plan(path, seeds=[42, 43], epsilons=[0.1, 0.2])
+    display = SweepProgress(runs)
+    display.live = True
+    display.start(0)
+    display.start(1)
+    display.start(2)
+    display.checkpoint(0, 11)
+    first = capsys.readouterr().out
+    assert "50%" in first and "0/2 seeds" in first
+    assert "eps=0.1" in first and "eps=0.2" in first
+    assert "ETA --:--:--" in first
+    now = 0.5
+    display.checkpoint(2, 5)
+    assert capsys.readouterr().out == ""
+    now = 10
+    display.finish(2, tmp_path)
+    display.refresh()
+    output = capsys.readouterr().out
+    assert "1/2 seeds" in output and "ETA 00:00:30" in output
+    assert "[1/4]" in output and "0/2 configs" in output
+    display.close()
+    assert "100%" not in capsys.readouterr().out
+
+
+def test_serial_progress_and_plain_output(tmp_path, config, monkeypatch, capsys):
+    from uqrl.experiments.__main__ import main
+
+    config["output"].update(plots=False, images=False, gif=False)
+    path = manager(tmp_path, config).path
+    args = ["run", str(path)]
+    monkeypatch.setattr("sys.argv", args)
+    main()
+    output = capsys.readouterr().out
+    assert "1/1 seeds" in output and "ETA 00:00:00" in output
+    assert "\x1b" not in output
+    monkeypatch.setattr("sys.argv", [*args, "--no-progress"])
+    main()
+    plain = capsys.readouterr().out
+    assert "[1/1]" in plain and "ETA" not in plain
 
 
 def test_parallel_worker_error_identifies_run(tmp_path, config):
