@@ -1,15 +1,67 @@
 # uq-playground-rl
 
-An agent can learn to cross a lake and still be unsure about the ice. This package combines **reinforcement learning (RL)** and **uncertainty quantification (UQ)** to study two questions with the same experience.
+<p align="center">
+  <img src="examples/frozen_lake/assets/frozen_lake_training.gif" width="360"
+       alt="First training episodes of Q-learning on FrozenLake: three falls into holes, then the first success">
+</p>
+
+An agent can learn to cross a lake and still be unsure about the ice. `uqrl` is a research playground that combines **reinforcement learning (RL)** and **uncertainty quantification (UQ)** to study two questions with the same experience.
 
 - Which action should be chosen? Q-learning estimates the expected return of each action.
 - What do we know about what will happen after choosing it? A Bayesian estimator learns a distribution over the probabilities of reaching each next state.
 
-The package uses PyTorch and TensorDict. The CPU FrozenLake examples compare ε-greedy exploration with two ways of using the evidence collected by a Dirichlet estimator to choose actions.
+The package is built on PyTorch and TensorDict. Every component reads and writes named keys, so learners, policies and uncertainty estimators can share the same transitions without knowing about each other.
+
+> **Status: under active development.** The tabular pipeline below is complete and tested, and it powers the first FrozenLake experiment. Most of the wider package is still being built. Many modules in `src/uqrl` are empty placeholders that sketch the planned scope. Interfaces may still change.
 
 [Implementation guide](docs/README.md) · [FrozenLake examples](examples/frozen_lake/README.md) · [Experiment settings](examples/frozen_lake/experiment.yaml)
 
-## First experiment
+## What works today
+
+| Area | Available now |
+| --- | --- |
+| Core | `TensorSpec` and `CompositeSpec`, plus base classes for environments, policies, algorithms, collectors and uncertainty estimators. They support nested keys and arbitrary batch dimensions. |
+| Environment | `FrozenLakeEnv` with custom maps, optional slippery ice, time limits and a Pillow renderer for figures and GIFs. |
+| Learning | Tabular Q-learning, a step collector and an online trainer that feeds the same batch to the learner and the estimator. |
+| Exploration | `EpsilonGreedyPolicy` and `OptimisticPolicy`. The optimistic policy adds a count bonus or an epistemic information-gain bonus to Q. |
+| Uncertainty | A Dirichlet posterior over transition probabilities. Measures include the entropy and variance decompositions into aleatoric and epistemic parts, mutual information, TV and KL divergences and credible intervals. |
+| Evaluation | Greedy evaluation episodes, performance metrics and exact FrozenLake dynamics as a ground truth for the learned model. |
+| Visualisation | SciencePlots figures: learning curves with bootstrap bands, state and action heatmaps, posterior and uncertainty plots, and seed-paired effect plots. |
+| Experiments | YAML grids over any hyperparameter, parallel CPU workers, one folder per execution, reuse of trained runs across executions and comparison reports. |
+
+**Planned.** Placeholder modules mark the intended scope. It covers deep value-based and actor-critic methods, model-based RL and planning, robust and credal MDPs with ambiguity sets, more UQ estimators (ensembles, bootstrap, MC dropout, conformal), imprecise-probability representations, sensitivity analysis, multi-agent RL, and adapters for Gymnasium, PettingZoo, OpenSpiel and TorchRL.
+
+## First experiment: does epistemic exploration help on FrozenLake?
+
+The GIF above shows the first four episodes of one training run. The agent starts with an empty Q-table, falls into three different holes and then reaches the goal for the first time. That demonstration uses deterministic ice so the paths are easy to follow. The experiment itself uses slippery ice.
+
+**Question.** Does exploring where the transition model is still uncertain make tabular Q-learning learn faster or better than plain ε-greedy exploration? Does it also give a better model of the dynamics?
+
+**Setup** ([experiment.yaml](examples/frozen_lake/experiment.yaml)):
+
+- **Environment.** The 4×4 map `SFFF/FHFH/FFFH/HFFG` with slippery ice and at most 100 steps per episode. The intended move happens with probability 1/3.
+- **Learning.** Tabular Q-learning with γ = 0.99 and learning rates 0.05, 0.1 and 0.2.
+- **Policies.** ε-greedy, and an optimistic policy that adds β times the epistemic uncertainty of a Dirichlet posterior over next states (prior 1) to Q, for β ∈ {0.5, 1, 2.5}. Both use ε ∈ {0.05, 0.1, 0.2}. Both learn the same posterior; only the optimistic policy uses it to act.
+- **Budget.** 6 seeds and 50,000 training steps per run, for 36 configurations and 216 runs.
+- **Evaluation.** Every 1,000 steps, 100 episodes with the greedy policy over Q, without any bonus.
+
+**Comparison.** Each bonus run is paired with the ε-greedy run that has the same learning rate, ε and seed. The differences below average those pairs over ε and β. The intervals are 95% Student t intervals across the 6 seeds.
+
+![Greedy success rate per learning rate, each policy averaged over epsilon](examples/frozen_lake/assets/results/success_rate_by_learning_rate.png)
+
+![Seed-paired success difference between the epistemic bonus and epsilon-greedy](examples/frozen_lake/assets/results/epistemic_vs_epsilon_greedy.png)
+
+**Results.**
+
+- **It learns sooner.** Averaged over all checkpoints, the bonus raises the greedy success rate by **+0.075 [+0.003, +0.146]** across learning rates. The effect is largest with the smallest learning rate: +0.12 [+0.02, +0.22] at 0.05, against +0.03 [−0.01, +0.07] at 0.2.
+- **It does not raise the ceiling.** At the final checkpoint the gain is +0.035 [−0.008, +0.079] across learning rates. It is clear only at learning rate 0.05, at +0.11 [+0.005, +0.21]. At 0.1 and 0.2 both policies end near 0.65–0.70. The six best configurations all finish between 0.71 and 0.72, and one of them is ε-greedy.
+- **It learns a better model.** For the tracked transition (moving down from the start cell), the final TV distance between the posterior mean and the true dynamics is 0.020 with the bonus and 0.032 with ε-greedy. The paired difference is −0.012 [−0.022, −0.002], with the same estimate at every learning rate.
+
+![Transition TV error per learning rate, each policy averaged over epsilon](examples/frozen_lake/assets/results/transition_tv_by_learning_rate.png)
+
+**Caveats.** Six seeds give wide intervals, and the results cover one small map and one tracked transition. The bonus helps most when Q-learning itself is slow, which suggests it mainly speeds up exploration. The [FrozenLake guide](examples/frozen_lake/README.md#read-the-comparison-plots) describes every figure in the report. To reproduce the results, run the commands in [Train once and compare saved results](#train-once-and-compare-saved-results).
+
+## Quick start
 
 You need Python `>=3.13,<4` and Poetry 2. Run the commands from the repository root. The project is called `uq-playground-rl` and the module Python imports is called `uqrl`. We use `--no-root` to install the dependencies and `PYTHONPATH=src` to run the local code directly.
 
@@ -64,10 +116,6 @@ PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --config exampl
 
 Use [`--workers`](examples/frozen_lake/README.md#parallel-runs) to run independent configuration and seed pairs in parallel. The default is one process. Every run contributes one row per checkpoint to the execution's `results.csv`. Runs trained by an earlier execution are hard-linked, not retrained. The comparison command reads the latest execution's table without training and writes its `comparison/` folder. With `--config` it selects the exact configuration and seed pairs in the YAML. Omit the flag to compare the whole execution. See the [FrozenLake guide](examples/frozen_lake/README.md#run-a-grid-of-configurations) for variants, grids and importing older runs.
 
-![Comparison of the policies during training on FrozenLake](examples/frozen_lake/assets/plots/comparison.png)
-
-The curve shows the success of the greedy policy at each evaluation. With only three seeds, it is worth looking at the individual results too before drawing conclusions.
-
 ## Using it from Python
 
 As an alternative to the terminal, open `PYTHONPATH=src poetry run python` from the root. This example trains or reuses an experiment and reads the last estimate.
@@ -109,7 +157,7 @@ The first number describes **one destination**. The epistemic uncertainty summar
 ## Choose the next step
 
 - **Inspect a transition** with the [minimal example in the guide](docs/README.md#one-transition-step-by-step).
-- **Interpret the figures** with the [visualisation example](examples/frozen_lake/plots.py) and its [seven figures](examples/frozen_lake/assets/plots/).
+- **Interpret the figures** with the [visualisation example](examples/frozen_lake/plots.py), which generates seven reference figures.
 - **Implement a variant** following the [architecture guide](docs/README.md) and the [interface tests](tests/core/test_interfaces.py).
 - **Check the package** with `PYTHONPATH=src poetry run python -m pytest -q`. On a machine without a display you can set `MPLBACKEND=Agg`.
 
