@@ -25,10 +25,10 @@ This quick start runs both policies with seed 42, one epsilon and one learning r
 | Run file | What you can inspect |
 | --- | --- |
 | `config.yaml` | Effective configuration and seed of the run. |
-| `metrics.csv` | Performance at each evaluation and, with UQ, how the selected transition evolves. |
+| `metrics.csv` | One table per configuration with one row per seed and evaluation checkpoint. |
 | `history.pt` | Q-tables and, with UQ, Dirichlet concentrations at each evaluation. |
-| `plots/` | Learning curve, UQ figures and a replay of the saved policies. |
-| `media/` | Initial and final images and a demonstration episode with the final policy. |
+| `mean_plots/` or `seed_<seed>/plots/` | Learning and UQ figures. Set `output.plots` to `mean`, `per_seed` or `false`. |
+| `seed_<seed>/media/` | Optional GIF of a demonstration episode with the final policy. |
 
 **Compare the two kinds of ice.** With `uncertainty.transition: [0, 1, 4]` you study the probability of moving from cell 0 to cell 4 when asking to go down. On the included map that probability is 1/3 with `environment.is_slippery: true` and 1 with `false`. The estimator updates every observed transition. The selection only decides which one is tracked in detail.
 
@@ -54,7 +54,7 @@ The bonus only matters when choosing the action during training. Q-learning lear
 
 ## Train once and compare saved results
 
-The YAML defines the full experiment. Use a list for any scalar hyperparameter to try several values. Each policy entry has its own settings. The runner validates all combinations, reuses completed runs and fills in missing images and plots requested by the YAML.
+The YAML defines the full experiment. Use a list for any scalar hyperparameter to try several values. Each policy entry has its own settings. The runner validates all combinations, reuses completed runs and generates the plots and GIFs requested by the YAML.
 
 ```bash
 PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment.yaml --dry-run

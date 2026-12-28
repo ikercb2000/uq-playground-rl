@@ -2,6 +2,7 @@
 
 import numpy as np
 from matplotlib.axes import Axes
+from scipy.special import betainc
 from scipy.stats import beta
 
 from uqrl.core import Tensor, TensorTree
@@ -39,16 +40,18 @@ def plot_uncertainty_curves(
 
 
 def _history(visits: Tensor, alpha: Tensor, outcome: int, truth: float | None):
-    x, a = array(visits, 1), array(alpha, 2)
-    if len(a) != len(x) or (a <= 0).any() or a.shape[1] < 2:
+    x, a = array(visits, 1), array(alpha)
+    if a.ndim == 2:
+        a = a[None]
+    if a.ndim != 3 or a.shape[1] != len(x) or (a <= 0).any() or a.shape[2] < 2:
         raise ValueError(
             "Expected positive [checkpoints, outcomes] concentrations with at least two outcomes."
         )
-    if not 0 <= outcome < a.shape[1]:
+    if not 0 <= outcome < a.shape[2]:
         raise IndexError("Outcome outside the posterior.")
     if truth is not None and not 0 <= truth <= 1:
         raise ValueError("Expected a reference probability in [0, 1].")
-    return x, a
+    return x, a[..., outcome], np.delete(a, outcome, axis=-1).sum(axis=-1)
 
 
 def plot_posterior_distributions(
@@ -59,20 +62,18 @@ def plot_posterior_distributions(
     truth: float | None = None,
     ax: Axes | None = None,
 ) -> Axes:
-    """Show marginal Beta densities for selected [checkpoints, outcomes] rows."""
-    x, a = _history(visits, alpha, outcome, truth)
+    """Average marginal Beta densities over an optional leading seed axis."""
+    x, first, rest = _history(visits, alpha, outcome, truth)
     ax = chart(
         ax, f"Posterior for outcome {outcome}", "Transition probability", "Density"
     )
     # Include quantiles to resolve sharply concentrated modes away from the endpoints.
-    for n, first, rest in zip(
-        x, a[:, outcome], np.delete(a, outcome, axis=1).sum(axis=1), strict=True
-    ):
-        marginal = beta(first, rest)
+    for n, a, b in zip(x, first.T, rest.T, strict=True):
+        marginal = beta(a[:, None], b[:, None])
         grid = np.unique(
-            np.r_[np.linspace(0, 1, 1001), marginal.ppf(np.linspace(0.001, 0.999, 201))]
+            np.r_[np.linspace(0, 1, 1001), marginal.ppf(np.linspace(0.001, 0.999, 201)).ravel()]
         )
-        density = marginal.pdf(grid)
+        density = marginal.pdf(grid).mean(axis=0)
         density[~np.isfinite(density)] = np.nan
         ax.plot(grid, density, lw=2, label=f"{n:g} visits")
     if truth is not None:
@@ -91,9 +92,22 @@ def plot_credible_interval(
     truth: float | None = None,
     ax: Axes | None = None,
 ) -> Axes:
-    """Plot the posterior mean and equal-tailed marginal credible band."""
-    x, a = _history(visits, alpha, outcome, truth)
-    lower, upper = credible_interval(alpha, level)
+    """Plot the mean and equal-tailed band of the equally weighted seed mixture."""
+    x, a, b = _history(visits, alpha, outcome, truth)
+    if len(a) == 1:
+        lower, upper = (array(v[..., outcome]).ravel() for v in credible_interval(alpha, level))
+    else:
+        if not 0 < level < 1:
+            raise ValueError("level must lie between 0 and 1.")
+        # Invert the average CDF, keeping each seed's posterior independent.
+        tail = (1 - level) / 2
+        targets = np.array([tail, 1 - tail])[:, None]
+        low, high = np.zeros((2, len(x))), np.ones((2, len(x)))
+        for _ in range(48):
+            mid = (low + high) / 2
+            below = betainc(a, b, mid[:, None, :]).mean(axis=1) < targets
+            low, high = np.where(below, mid, low), np.where(below, high, mid)
+        lower, upper = (low + high) / 2
     ax = chart(
         ax,
         f"Probability of outcome {outcome}",
@@ -102,13 +116,13 @@ def plot_credible_interval(
     )
     ax.fill_between(
         x,
-        array(lower[:, outcome]),
-        array(upper[:, outcome]),
+        lower,
+        upper,
         color=TEAL,
         alpha=0.2,
         label=f"{percent(level)} credible interval",
     )
-    ax.plot(x, a[:, outcome] / a.sum(axis=1), color=TEAL, lw=2, label="Posterior mean")
+    ax.plot(x, (a / (a + b)).mean(axis=0), color=TEAL, lw=2, label="Posterior mean")
     if truth is not None:
         ax.axhline(truth, color=INK, ls="--", label="True probability")
     visits_axis(ax)

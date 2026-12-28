@@ -2,6 +2,7 @@
 
 import csv
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -49,7 +50,8 @@ def test_all_artifacts_and_budget(tmp_path, config):
     assert folder.parent.name.startswith("separate_lr0.5_eps0.2_")
     assert folder.name == "seed_42"
     assert yaml.safe_load((folder / "config.yaml").read_text()) == config
-    with (folder / "metrics.csv").open() as file:
+    assert not (folder / "metrics.csv").exists()
+    with (folder.parent / "metrics.csv").open() as file:
         rows = list(csv.DictReader(file))
     assert [int(row["frames"]) for row in rows] == [0, 5, 10, 11]
     history = torch.load(folder / "history.pt", weights_only=True)
@@ -60,11 +62,10 @@ def test_all_artifacts_and_budget(tmp_path, config):
         assert progress.n_frames >= 4
         progress.seek(progress.n_frames - 1)
         assert progress.info["duration"] == 1300
-    for name in ("start.png", "final.png", "episode.gif"):
-        with Image.open(folder / "media" / name) as image:
-            if name.endswith("gif"):
-                assert image.n_frames >= 2
-            image.verify()
+    assert not list((folder / "media").glob("*.png"))
+    with Image.open(folder / "media" / "episode.gif") as image:
+        assert image.n_frames >= 2
+        image.verify()
 
 
 def test_rng_isolation_and_repeated_runs(tmp_path, config):
@@ -125,11 +126,11 @@ def test_parallel_cli_matches_serial_and_reuses_history(tmp_path, config, monkey
     for run in runs:
         run.config["output_dir"] = "serial"
         run.config["output"]["plots"] = False
-    for folder in run_plan(runs):
+    for folder in list(run_plan(runs)):
         matching = root / folder.relative_to(tmp_path / "serial")
-        assert (matching / "media" / "final.png").is_file()
+        assert not (matching / "media").exists()
         assert (matching / "plots" / "learning.png").is_file()
-        assert (matching / "metrics.csv").read_bytes() == (folder / "metrics.csv").read_bytes()
+        assert (matching.parent / "metrics.csv").read_bytes() == (folder.parent / "metrics.csv").read_bytes()
         torch.testing.assert_close(
             torch.load(matching / "history.pt", weights_only=True),
             torch.load(folder / "history.pt", weights_only=True),
@@ -141,6 +142,40 @@ def test_parallel_cli_matches_serial_and_reuses_history(tmp_path, config, monkey
 
     serial = read_csv(tmp_path / "serial" / "results.csv")
     assert sorted(parallel, key=key) == sorted(serial, key=key)
+
+
+def test_mean_plots_and_shared_metrics(tmp_path, config, monkeypatch):
+    config["output"] = {"plots": "mean", "gif": False}
+    path = manager(tmp_path, config).path
+    plan = ExperimentManager.plan(path, seeds=[42, 43])
+    folders = list(run_plan(plan, workers=2))
+    directory = folders[0].parent
+    charts = directory / "mean_plots"
+    assert len(list(charts.glob("*.png"))) == 7
+    assert set(json.loads((charts / "seeds.json").read_text())) == {"42", "43"}
+    assert all(not (folder / "plots").exists() for folder in folders)
+    assert all(not (folder / "metrics.csv").exists() for folder in folders)
+    metrics = read_csv(directory / "metrics.csv")
+    assert [(r["seed"], r["frames"]) for r in metrics] == [
+        (s, f) for s in ("42", "43") for f in ("0", "5", "10", "11")
+    ]
+    root = directory.parent
+    assert not list(root.rglob("*.lock"))
+    before = read_csv(root / "results.csv")
+    (directory / "metrics.csv").unlink()
+    reindex(root)
+    assert read_csv(directory / "metrics.csv") == metrics
+    assert sorted(read_csv(root / "results.csv"), key=str) == sorted(before, key=str)
+    monkeypatch.setattr(ExperimentManager, "_run", lambda *a: pytest.fail("Retrained"))
+    stamp = (charts / "learning.png").stat().st_mtime_ns
+    list(run_plan(plan))
+    assert (charts / "learning.png").stat().st_mtime_ns == stamp
+    list(run_plan(plan[:1]))
+    assert set(json.loads((charts / "seeds.json").read_text())) == {"42"}
+    plan[0].config["output"]["plots"] = "per_seed"
+    assert (plan[0].run() / "plots" / "learning.png").is_file()
+    assert read_csv(directory / "metrics.csv") == metrics
+    assert not list(root.rglob("*.lock"))
 
 
 def test_live_progress_interleaved_and_throttled(tmp_path, config, monkeypatch, capsys):
@@ -275,7 +310,7 @@ def test_yaml_variants_comparison_and_reuse(tmp_path, config, monkeypatch, capsy
     monkeypatch.setattr(ExperimentManager, "_run", lambda *a: pytest.fail("Retrained"))
     main()
     assert read_csv(root / "results.csv") == rows
-    monkeypatch.setattr(compare, "_plots", lambda *a: None)
+    monkeypatch.setattr(compare, "_plots", lambda *a, **kw: None)
     config["variants"][0]["seed"] = 43
     config["variants"][1]["seed"] = 42
     path.write_text(yaml.safe_dump(config))
@@ -290,6 +325,7 @@ def test_yaml_variants_comparison_and_reuse(tmp_path, config, monkeypatch, capsy
 
 @pytest.mark.parametrize("invalid", [
     {"policy": []},
+    {"output": {"plots": "invalid"}},
     {"algorithm": {"name": "unknown", "learning_rate": 0.1, "gamma": 1}},
     {"policy": {"name": "optimistic", "beta": 1}, "uncertainty": {"enabled": False}},
     {"environment": {"name": "frozen_lake", "desc": ["SFG", "F"], "max_steps": 5,
@@ -330,7 +366,7 @@ def test_sweep_and_cached_comparison(tmp_path, config, monkeypatch):
     assert len({r["run"] for r in rows}) == 10
     assert len({r["config_id"] for r in rows}) == 6
     assert all(r["transition_tv"] and r["epistemic"] for r in rows)
-    assert all((root / r["run"] / "metrics.csv").exists() for r in rows)
+    assert all(((root / r["run"]).parent / "metrics.csv").exists() for r in rows)
 
     def forbidden(*args, **kwargs):
         pytest.fail("Unexpected training or history read")
@@ -344,10 +380,24 @@ def test_sweep_and_cached_comparison(tmp_path, config, monkeypatch):
     detached = tmp_path / "detached"
     detached.mkdir()
     (detached / table.name).write_bytes(table.read_bytes())
-    plotted = []
-    monkeypatch.setattr(compare, "_plots", lambda path, groups, frames: plotted.append(len(groups)))
+    plotted = {}
+
+    def record_plots(path, groups, frames, **kwargs):
+        plotted[path] = set(groups)
+
+    monkeypatch.setattr(compare, "_plots", record_plots)
     output = compare.compare(detached)
-    assert sorted(plotted) == [2, 4, 6]
+    assert len(plotted[output]) == 6
+    assert len(plotted[output / "separate"]) == 4
+    assert len(plotted[output / "uncertainty_aware"]) == 2
+    for lr in ("0.1", "0.5"):
+        for eps in ("0.1", "0.2"):
+            expected = {r["config_id"] for r in rows
+                        if r["learning_rate"] == lr and r["epsilon"] == eps}
+            pair = output / "by_lr_epsilon" / f"lr_{lr}_eps_{eps}"
+            assert plotted[pair] == expected
+            assert plotted[pair] == (plotted[output / "by_learning_rate" / f"lr_{lr}"]
+                                     & plotted[output / "by_epsilon" / f"eps_{eps}"])
     assert len(read_csv(output / "final_metrics.csv")) == 10
     assert len(read_csv(output / "summary.csv")) == 6
     pairs = read_csv(output / "pairwise.csv")
@@ -360,6 +410,47 @@ def test_sweep_and_cached_comparison(tmp_path, config, monkeypatch):
                          and r["seed"] == "42" and r["frames"] == "11")
                     for key in (pair["config_a"], pair["config_b"])]
             assert float(pair["success_rate_a_minus_b"]) == pytest.approx(a - b)
+
+
+def test_comparison_top_six_outside_filtered_folders(tmp_path, monkeypatch):
+    compare = comparison_module()
+    rows = []
+    for index in range(16):
+        separate = index < 8
+        for seed in (1, 2):
+            for frame in (0, 10):
+                row = dict.fromkeys(compare.METRICS, "0")
+                row.update(config_id=str(index), seed=str(seed), frames=str(frame),
+                           total_frames="10", every_frames="10",
+                           approach="separate" if separate else "uncertainty_aware",
+                           learning_rate="0.1", epsilon="0.2", bonus="" if separate else "epistemic",
+                           beta="" if separate else str(index), gamma="0.99",
+                           prior="1", transition="[0, 1, 4]")
+                # The first seed and initial checkpoint alone would select config 0.
+                row["success_rate"] = str(1 - index / 40 if not frame or seed == 1 else index / 20)
+                rows.append(row)
+
+    output = tmp_path / "report"
+    plotted = {}
+
+    def record_figure(figure, path, **kwargs):
+        axis = figure.axes[0]
+        labels = (axis.get_yticklabels() if path.stem == "final_performance"
+                  else axis.get_legend().get_texts())
+        plotted[path] = [int(label.get_text().split("[")[1].split("]")[0]) for label in labels]
+
+    monkeypatch.setattr(compare.plt.Figure, "savefig", record_figure)
+    compare._report(output, rows)
+    assert len(read_csv(output / "summary.csv")) == 16
+    assert len(read_csv(output / "pairwise.csv")) == 120
+    for directory, best in [(output, 15), (output / "separate", 7), (output / "uncertainty_aware", 15)]:
+        expected = list(range(best, best - 6, -1))
+        assert [int(r["config_id"]) for r in read_csv(directory / "top_6.csv")] == expected
+        for metric in (*compare.CURVES, "final_performance"):
+            assert plotted[directory / f"{metric}.png"] == expected
+    pair = output / "by_lr_epsilon" / "lr_0.1_eps_0.2"
+    for metric in (*compare.CURVES, "final_performance"):
+        assert plotted[pair / f"{metric}.png"] == list(range(16))
 
 
 def test_reindex_and_reuse_legacy_runs(tmp_path, config, monkeypatch):
@@ -424,8 +515,7 @@ def test_reuse_renders_missing_outputs_without_retraining(tmp_path, config, monk
 
     experiment.config["output"]["images"] = True
     experiment.run(run_id="seed_42", reuse=True)
-    assert (folder / "media" / "start.png").is_file()
-    assert (folder / "media" / "final.png").is_file()
+    assert not list((folder / "media").glob("*.png"))
     assert all(path.read_bytes() == contents for path, contents in original.items())
 
     experiment.config["policy"]["beta"] = 2
@@ -463,7 +553,7 @@ def test_optimistic_requires_posterior(tmp_path, config):
 
 
 def test_optional_rendering(tmp_path):
-    save_rollout(tmp_path, object(), None, 10, images=True, gif=True)
+    save_rollout(tmp_path, object(), None, 10)
     assert not (tmp_path / "media").exists()
 
 

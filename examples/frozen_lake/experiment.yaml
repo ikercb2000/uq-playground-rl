@@ -42,6 +42,5 @@ uncertainty:
   transition: [0, 1, 4]  # State, requested action, outcome to track.
 
 output:
-  plots: true
-  images: true
+  plots: mean  # mean, per_seed, or false
   gif: false

@@ -13,9 +13,9 @@ that the posterior-driven exploration helps.
 
 ## Setup
 
-This section records the original run layout. The [current workflow](README.md#run-a-grid-of-configurations)
-assigns configuration IDs automatically. To compare just these saved runs, use
-`PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --runs-dir examples/frozen_lake/runs/lr_sweep --reindex`.
+This section describes a historical study. The [current workflow](README.md#run-a-grid-of-configurations)
+stores every learning rate directly under `runs/` with a configuration ID.
+Use [the comparison filters](README.md#compare-saved-results) to select saved configurations.
 The generated report uses sampled success rates. The exact probabilities below
 come from the additional analysis of the saved Q-tables.
 
@@ -26,7 +26,7 @@ The historical sweep used the two policy settings now in [experiment.yaml](exper
 | `algorithm.learning_rate` | 0.01, 0.05, 0.1, 0.2, 0.5 |
 | `seed` | 42, 197, 623, 158, 24, 740 (the original six) and 1–14 |
 | `name` | `separate_lr<lr>` / `optimistic_lr<lr>`, with `_` for the decimal point (`separate_lr0_05`) |
-| `output_dir` | `runs/lr_sweep` |
+| `output_dir` | `runs` in the current layout |
 | `output` | plots, images and GIFs disabled |
 
 The shared settings were held fixed throughout the sweep.
@@ -169,6 +169,6 @@ learning rate (separate 0.1, optimistic 0.5), separate wins by **0.16**
 
 ## Files
 
-- Raw runs: `runs/lr_sweep/<policy>_lr<lr>/seed_<seed>/` (ignored by Git), each
-  with `config.yaml`, `metrics.csv` and `history.pt`.
+- Current runs use `runs/<configuration>/seed_<seed>/` (ignored by Git), each
+  with `config.yaml` and `history.pt`. The configuration holds one shared `metrics.csv`.
 - Figures: [assets/lr_sweep/](assets/lr_sweep/).

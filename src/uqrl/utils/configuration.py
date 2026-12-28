@@ -21,7 +21,7 @@ def validate_config(config: dict) -> dict:
         "training": {"total_frames"},
         "evaluation": {"every_frames", "episodes"},
         "uncertainty": {"name", "enabled", "prior", "transition"},
-        "output": {"plots", "images", "gif"},
+        "output": {"plots", "gif"},
     }
     if not isinstance(config, dict):
         raise TypeError("Expected a YAML mapping.")
@@ -42,6 +42,9 @@ def validate_config(config: dict) -> dict:
             section.setdefault("bonus", "count")
             section.setdefault("epsilon", 0.0)
         if key == "output":
+            # Legacy snapshots can contain this retired switch.
+            if "images" in section:
+                fields = fields | {"images"}
             for field in fields:
                 section.setdefault(field, True)
         if key == "uncertainty":
@@ -73,7 +76,10 @@ def validate_config(config: dict) -> dict:
     ):
         if config[key].get("name", supported) != supported:
             raise ValueError(f"Unsupported {key}. Expected {supported}.")
-    for flag in (env["is_slippery"], uq["enabled"], *config["output"].values()):
+    output = config["output"]
+    if type(output["plots"]) is not bool and output["plots"] not in ("mean", "per_seed"):
+        raise ValueError("output.plots must be mean, per_seed, true or false.")
+    for flag in (env["is_slippery"], uq["enabled"], output["gif"], output.get("images", False)):
         if not isinstance(flag, bool):
             raise TypeError("Use YAML booleans for switches.")
     policy = config["policy"]

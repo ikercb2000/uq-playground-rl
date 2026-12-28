@@ -2,6 +2,7 @@
 
 import os
 import signal
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from itertools import islice
@@ -10,8 +11,9 @@ from pathlib import Path
 
 import torch
 
+from .artifacts import save_mean_plots
 from .manager import ExperimentManager
-from .results import config_id
+from .results import config_id, run_folder
 from .terminal import SweepProgress
 
 _frames = None
@@ -29,12 +31,12 @@ def _init_worker(frames) -> None:
 
 def _run_one(index, run):
     if _frames is None:
-        return run.run()
+        return run.run(defer_mean=True)
 
     def report(frame):
         _frames[index] = frame
 
-    return run.run(on_checkpoint=report)
+    return run.run(on_checkpoint=report, defer_mean=True)
 
 
 def run_plan(
@@ -44,17 +46,36 @@ def run_plan(
     if type(workers) is not int or workers < 1:
         raise ValueError("workers must be a positive integer.")
     live = progress is not None and progress.live
+    targets = [
+        run_folder((run.path.parent / run.config["output_dir"]).resolve(), run.config).parent
+        if run.config["output"]["plots"] == "mean" else None
+        for run in runs
+    ]
+    counts = Counter(targets)
+    completed = defaultdict(dict)
+
+    def finish(index, folder):
+        target = targets[index]
+        if target is not None:
+            cfg = runs[index].config
+            completed[target][cfg["seed"]] = folder
+            counts[target] -= 1
+            if not counts[target]:
+                save_mean_plots(target, completed.pop(target), cfg)
+        if progress:
+            progress.finish(index, folder)
+
     if workers == 1 or len(runs) <= 1:
         for index, run in enumerate(runs):
             if progress:
                 progress.start(index)
                 progress.refresh()
             if live:
-                folder = run.run(on_checkpoint=lambda frame: progress.checkpoint(index, frame))
+                folder = run.run(on_checkpoint=lambda frame: progress.checkpoint(index, frame),
+                                 defer_mean=True)
             else:
-                folder = run.run()
-            if progress:
-                progress.finish(index, folder)
+                folder = run.run(defer_mean=True)
+            finish(index, folder)
             yield folder
         return
 
@@ -86,6 +107,5 @@ def run_plan(
                     cfg = runs[index].config
                     error.add_note(f"Failed configuration {config_id(cfg)}, seed {cfg['seed']}")
                     raise
-                if progress:
-                    progress.finish(index, folder)
+                finish(index, folder)
                 yield folder

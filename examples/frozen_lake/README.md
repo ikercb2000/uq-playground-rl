@@ -44,7 +44,9 @@ during parallel training and prints a summary when each configuration finishes.
 Redirected output gets a plain line per run with its folder path. Use
 `--no-progress` for the original counter and paths without timing or live bars.
 
-Each run saves its own history and updates the shared CSV under a file lock.
+Each run saves its own history and updates both CSVs under a temporary lock.
+The runner releases and removes its lock files automatically. Leave them in
+place while jobs are active.
 CSV row order can change between runs. Match rows by configuration ID, seed
 and frame. Ctrl+C stops scheduling new work and lets active workers finish.
 Repeat the command to reuse completed runs, even with a different worker count.
@@ -56,9 +58,10 @@ In Python, each manager represents one resolved configuration and seed.
 
 ```python
 from uqrl.experiments import ExperimentManager
+from uqrl.experiments.runner import run_plan
 
 plan = ExperimentManager.plan("examples/frozen_lake/experiment.yaml")
-folders = [run.run() for run in plan]
+folders = list(run_plan(plan))
 ```
 
 A single-run YAML still works with `ExperimentManager(path).run()`.
@@ -69,14 +72,39 @@ has a directory with one subdirectory per seed. Repeating the same request
 reads the saved history. For older directories, [import existing runs](#import-existing-runs) first.
 
 - `config.yaml` contains the effective settings.
-- `metrics.csv` records greedy evaluation at frame zero, at each interval and
-  after the final frame. Evaluation uses the same seeds across checkpoints.
+- Each configuration has one `metrics.csv` shared by all its seeds. The
+  `seed` and `frames` columns identify each evaluation, including frame zero
+  and the final frame. Existing seeds stay in the table when running a subset.
 - `history.pt` stores tensors indexed by checkpoint, including the Q-table
   and, when enabled, posterior concentrations. Load with
   `torch.load(folder / "history.pt", weights_only=True)`.
-- `plots/` contains the learning curve and optional uncertainty figures.
-- `media/` contains an independent final greedy episode, with initial and final
-  images and a GIF when the environment can render Pillow images.
+- `output.gif` controls the optional greedy episode in `seed_<seed>/media/`.
+  The runner ignores the retired `images` switch in older YAML files.
+
+### Choose the plot scope
+
+```yaml
+output:
+  plots: mean  # mean, per_seed, or false
+  gif: false
+```
+
+- `mean` writes one set of figures to `mean_plots/` after the last requested
+  seed of each configuration finishes. The CLI and `run_plan` include cached
+  runs and respect seed filters. A standalone `run()` covers just its own seed.
+  The file `seeds.json` records the seed IDs and history modification times.
+  Changing the selection replaces the mean figures for that configuration.
+- `per_seed` (also `true` for older YAML files) writes figures under
+  `seed_<seed>/plots/`. Each seed also keeps its own configuration and history
+  in both modes. Switching modes leaves existing figures in place.
+- `false` skips the figures. Repeating the command with another plot mode
+  reuses complete histories without training.
+
+Mean plots align seeds by training frame. The success curve includes a 95%
+bootstrap band for multiple seeds. Heatmaps, visit counts, entropy components
+and transition errors average the individual measurements. Posterior densities
+use an equally weighted mixture of the seeds' Beta distributions. The interval
+shows the middle 95% of that mixture. Its horizontal axis uses mean visits.
 
 Change `environment.is_slippery` to study stochastic dynamics. Set
 `uncertainty.transition` to [state, requested action, next state]. The learner
@@ -98,7 +126,7 @@ the policy maximises Q plus the bonus. Each frame triggers
 one Q update with the environment reward and one posterior update when enabled.
 Greedy evaluation always uses Q alone.
 
-With both `output.plots` and `output.gif` enabled, `plots/learning.gif` compares
+With `output.plots: per_seed` and `output.gif: true`, `plots/learning.gif` compares
 greedy policies from the first and last checkpoints and up to four intermediate
 changes in the set of best actions. These are fresh seeded replays, not recorded
 training trajectories. The success curve uses all evaluation checkpoints.
@@ -164,17 +192,21 @@ require a posterior are empty when UQ is disabled.
 ```text
 runs/
 ├── results.csv
-├── separate_lr0.5_eps0.2_<config_id>/seed_42/
-│   ├── config.yaml, history.pt, metrics.csv
-│   ├── plots/   (seven PNGs and learning.gif)
-│   └── media/   (start.png, final.png and episode.gif)
-├── uncertainty_aware_lr0.1_eps0.05_<config_id>/seed_42/
-│   ├── config.yaml, history.pt, metrics.csv
-│   ├── plots/
-│   └── media/
+├── separate_lr0.5_eps0.2_<config_id>/
+│   ├── metrics.csv
+│   ├── mean_plots/   (mean mode)
+│   ├── seed_42/
+│   │   ├── config.yaml, history.pt
+│   │   ├── plots/   (per_seed mode)
+│   │   └── media/episode.gif   (optional)
+│   └── seed_197/ ...
+├── uncertainty_aware_lr0.1_eps0.05_<config_id>/ ...
 └── comparison/<timestamp>/
-    ├── metrics.csv, final_metrics.csv, summary.csv, pairwise.csv
+    ├── metrics.csv, final_metrics.csv, summary.csv, pairwise.csv, top_6.csv
     ├── comparison PNGs
+    ├── by_lr_epsilon/lr_0.1_eps_0.05/
+    ├── by_learning_rate/lr_0.1/
+    ├── by_epsilon/eps_0.05/
     ├── separate/
     └── uncertainty_aware/
 ```
@@ -209,6 +241,23 @@ evaluation schedules get separate reports.
 - Curves show means across available seeds with pointwise 95% bootstrap bands for multiple seeds. Box plots show final performance. Each approach with multiple configurations also gets its own plots when both approaches are present. UQ curves require a common tracked transition and UQ data.
 - Success rates come from sampled greedy evaluation episodes. The historical learning-rate study below used an additional exact calculation.
 
+### Read the comparison plots
+
+Start with `by_lr_epsilon/` to compare policies and bonus strengths at the same
+learning rate and epsilon. Each observed pair gets the full set of applicable
+plots. When both parameters vary, `by_learning_rate/` holds the learning rate
+fixed and `by_epsilon/` holds epsilon fixed. All three `by_*` folders include
+every matching configuration.
+
+All curves and final box plots outside `by_*` show up to six configurations.
+The report root ranks the entire selection. The `separate/` and
+`uncertainty_aware/` folders each rank their own approach. Each of these
+folders includes a `top_6.csv` in plot order. Rankings use mean greedy success
+rate across seeds at the final checkpoint, highest first. Configuration ID
+breaks ties in ascending order. The four full CSV tables retain all selected
+configurations. Run the comparison command again to regenerate the report
+from saved results.
+
 ### Import existing runs
 
 Before running a new grid over older data, rebuild the index once.
@@ -217,7 +266,8 @@ Before running a new grid over older data, rebuild the index once.
 PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --reindex
 ```
 
-This rebuilds `results.csv` from complete run folders under the selected root,
+This rebuilds `results.csv` and each configuration's `metrics.csv` from complete
+run folders under the selected root,
 including legacy timestamped folders and nested sweeps, then produces a report.
 It leaves the originals in place. Duplicate configuration/seed pairs count once,
 preferring the current layout, then shallower folders and conventional seed names.

@@ -54,6 +54,20 @@ def test_posterior_and_uncertainty():
     assert interval.get_xscale() == "symlog"
 
 
+def test_seed_mixture_keeps_equal_weights_and_between_seed_variation():
+    x = torch.tensor([0, 10])
+    # Equal mixtures of Beta(1,2) and Beta(2,1) are uniform. At the second
+    # checkpoint the two seeds have very different amounts of evidence.
+    alpha = torch.tensor([[[1., 2.], [1., 1.]], [[2., 1.], [90., 10.]]])
+    density = plot_posterior_distributions(x, alpha, 0)
+    np.testing.assert_allclose(density.lines[0].get_ydata(), 1.)
+    interval = plot_credible_interval(x, alpha, 0)
+    np.testing.assert_allclose(interval.lines[0].get_ydata(), [0.5, 0.7])
+    band = interval.collections[0].get_paths()[0].vertices
+    limits = band[band[:, 0] == 0, 1]
+    np.testing.assert_allclose([limits.min(), limits.max()], [0.025, 0.975])
+
+
 def test_terminal_cells_do_not_affect_shared_scale():
     desc = ("SFH", "FFG")
     values = torch.arange(24.0).reshape(6, 4)

@@ -309,7 +309,9 @@ TV is half the L1 distance and lies between 0 and 1. KL is directional and measu
 
 [`results.py`](../src/uqrl/experiments/results.py) assigns a stable ID to the validated environment, algorithm, policy, training, evaluation and uncertainty settings. The seed selects a subdirectory. File names, YAML names and output switches do not affect the ID. Use a separate output directory when changing the learning code.
 
-The manager registers completed runs in `results.csv` before rendering. It copies the individual checkpoint metrics, adds run metadata and derives TV and KL errors from the posterior and the reference dynamics. Updates replace rows for the same configuration and seed under a file lock. A cached call can add missing figures and GIFs from `history.pt` while keeping the original configuration and numerical files intact.
+The manager registers completed runs before rendering. It reads checkpoint metrics from `history.pt` and derives TV and KL errors from the posterior and the reference dynamics. The configuration's `metrics.csv` contains all its seeds. The global `results.csv` adds run metadata. A temporary lock protects both updates, which replace existing rows for the same configuration and seed. The lock disappears on release.
+
+Use `run_plan` to group the requested seeds for `output.plots: mean`. The parent renders `mean_plots/` once all requested histories for a configuration are ready. With `per_seed`, each worker renders its own `plots/` directory. Cached histories support either mode. The GIF option saves an episode per seed and adds a policy replay in per-seed plot mode.
 
 [`compare.py`](../examples/frozen_lake/compare.py) builds reports from that CSV. Each curve represents one configuration across seeds. The final tables include both per-configuration statistics and pairwise differences on shared seeds. Use `--reindex` to rebuild the table from complete run folders, including older layouts. See the [commands and output schema](../examples/frozen_lake/README.md#compare-saved-results).
 
@@ -323,7 +325,7 @@ See [the public functions](../src/uqrl/evaluation/visualization/__init__.py) and
 | `plot_uncertainty_curves` | Visits and a decomposition with one value per component at each point. |
 | `plot_state_heatmap` | One scalar per cell. Decide whether to aggregate actions by mean, maximum or policy weighting. |
 | `plot_action_heatmaps` | A `[S, 4]` table with a common scale and masked terminals. |
-| `plot_posterior_distributions`, `plot_credible_interval` | Concentrations `[K, S]` for one pair, the destination index and, optionally, the true probability. |
+| `plot_posterior_distributions`, `plot_credible_interval` | Concentrations `[K, S]` for one pair, the destination index and, optionally, the true probability. Use `[seeds, K, S]` for an equal mixture of the seed posteriors. |
 | `plot_visits_uncertainty_error` | Visits, epistemic uncertainty and error with the same dimensions for the pairs studied. |
 
 For a new metric, first test its value on a known case. Then decide whether it can be obtained from `history.pt` or needs new logging. The plotting function returns `Axes` or `Figure`. Add the saving and closing to `save_plots`. A confidence band across training runs and a credible interval over a probability answer different questions.
