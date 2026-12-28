@@ -9,6 +9,11 @@ import yaml
 def load_config(path: Path) -> dict:
     """Load a YAML experiment without importing or executing user-supplied code."""
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return validate_config(config)
+
+
+def validate_config(config: dict) -> dict:
+    """Apply defaults and validate settings, including any sweep overrides."""
     sections = {
         "environment": {"name", "desc", "is_slippery", "max_steps"},
         "algorithm": {"name", "learning_rate", "gamma"},
@@ -33,8 +38,9 @@ def load_config(path: Path) -> dict:
         if not isinstance(section, dict):
             raise TypeError(f"Expected a mapping for {key}.")
         if key == "policy" and section.get("name") == "optimistic":
-            fields = {"name", "beta", "bonus"}
+            fields = {"name", "beta", "bonus", "epsilon"}
             section.setdefault("bonus", "count")
+            section.setdefault("epsilon", 0.0)
         if key == "output":
             for field in fields:
                 section.setdefault(field, True)
@@ -101,6 +107,16 @@ def load_config(path: Path) -> dict:
             and value > 1
         ):
             raise ValueError(f"Invalid {key}.")
+
+    # Give equivalent numeric YAML spellings the same experiment identity.
+    for section, keys in (
+        (config["algorithm"], ("learning_rate", "gamma")),
+        (policy, ("epsilon", "beta")),
+        (uq, ("prior",)),
+    ):
+        for key in keys:
+            if key in section:
+                section[key] = float(section[key]) or 0.0
 
     rows = env["desc"]
     if (

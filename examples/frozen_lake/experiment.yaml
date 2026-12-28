@@ -1,5 +1,5 @@
 name: frozen_lake
-seed: 42
+seed: [42, 197, 623, 158, 24, 740]
 output_dir: runs  # Relative to this YAML file.
 
 environment:
@@ -10,12 +10,23 @@ environment:
 
 algorithm:
   name: tabular_q_learning
-  learning_rate: 0.5
+  learning_rate: [0.01, 0.05, 0.1, 0.2, 0.5]
   gamma: 0.99
 
+# Each policy has its own parameters. Only values within one entry are crossed.
 policy:
-  name: epsilon_greedy
-  epsilon: 0.2
+  - name: epsilon_greedy
+    epsilon: [0.05, 0.1, 0.2]
+
+  - name: optimistic
+    bonus: epistemic
+    beta: [0.5, 1, 2]
+    epsilon: [0.05, 0.1, 0.2]
+
+#  - name: optimistic
+#    bonus: count
+#    beta: [0.5, 1, 2]
+#    epsilon: [0.05, 0.1, 0.2]
 
 training:
   total_frames: 50000
@@ -33,4 +44,4 @@ uncertainty:
 output:
   plots: true
   images: true
-  gif: true
+  gif: false

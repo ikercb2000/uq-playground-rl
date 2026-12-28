@@ -6,8 +6,8 @@ Este documento interpreta dos rondas de experimentos en el mapa resbaladizo de 4
 
 | Política | Configuración | Papel del posterior de Dirichlet |
 | --- | --- | --- |
-| Separate | [experiment_separate.yaml](../examples/frozen_lake/experiment_separate.yaml) | ε-greedy con ε = 0,2 elige las acciones. El estimador solo observa y reporta. |
-| Optimista | [experiment_uncertainty_aware.yaml](../examples/frozen_lake/experiment_uncertainty_aware.yaml) | `OptimisticPolicy` elige $\arg\max_a Q(s,a)+\beta u(s,a)$ con bonus `epistemic`, β = 1 y ε = 0. |
+| Separate | [experiment.yaml · epsilon_greedy](../examples/frozen_lake/experiment.yaml) | ε-greedy con ε = 0,2 elige las acciones. El estimador solo observa y reporta. |
+| Optimista | [experiment.yaml · optimistic](../examples/frozen_lake/experiment.yaml) | `OptimisticPolicy` elige $\arg\max_a Q(s,a)+\beta u(s,a)$ con bonus `epistemic`, β = 1 y ε = 0. |
 
 Las dos usan Q-learning tabular con γ = 0,99, 50 000 frames de entrenamiento, un prior de Dirichlet de 1,0 y una evaluación greedy cada 1 000 frames.
 

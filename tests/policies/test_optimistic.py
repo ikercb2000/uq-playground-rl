@@ -11,6 +11,13 @@ from uqrl.uncertainty.estimation import DirichletTransitionEstimator
 ACTION = TensorSpec(dtype=torch.long, space=(0, 1))
 
 
+def test_optimistic_residual_exploration():
+    policy = OptimisticPolicy(torch.tensor([[0.0, 1.0]]), ACTION,
+                              DirichletTransitionEstimator(1, 2), beta=1, epsilon=0.2)
+    data = TensorDict({"observation": torch.tensor(0)}, batch_size=[])
+    torch.testing.assert_close(policy.get_distribution(data).probs, torch.tensor([0.1, 0.9]))
+
+
 def test_counts_ignore_prior_and_respond_to_new_evidence():
     estimator = DirichletTransitionEstimator(2, 2, prior=2.5)
     q = torch.tensor([[0.2, 0.0], [0.0, 0.0]])

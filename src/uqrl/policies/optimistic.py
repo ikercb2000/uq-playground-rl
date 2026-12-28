@@ -11,7 +11,7 @@ from .epsilon_greedy import EpsilonGreedyPolicy
 
 
 class OptimisticPolicy(EpsilonGreedyPolicy):
-    """Choose uniformly among maximizers of Q(s, a) + beta * u(s, a).
+    """Apply epsilon-greedy exploration to Q(s, a) + beta * u(s, a).
 
     Parameters
     ----------
@@ -23,7 +23,9 @@ class OptimisticPolicy(EpsilonGreedyPolicy):
         Shared transition posterior updated by the trainer. Observations must
         index the same states as the estimator.
     beta : float
-        Non-negative weight of the exploration bonus. Zero gives greedy play.
+        Non-negative weight of the exploration bonus.
+    epsilon : float
+        Probability of choosing uniformly among all actions during training.
     bonus : {"count", "epistemic"}
         Use 1 / sqrt(1 + N(s, a)) or the expected information gain in nats
         about the transition probabilities from observing one more successor.
@@ -38,6 +40,7 @@ class OptimisticPolicy(EpsilonGreedyPolicy):
         estimator: DirichletTransitionEstimator,
         *,
         beta: float,
+        epsilon: float = 0.0,
         bonus: Literal["count", "epistemic"] = "count",
         observation_key: NestedKey = "observation",
         action_key: NestedKey = "action",
@@ -45,7 +48,7 @@ class OptimisticPolicy(EpsilonGreedyPolicy):
         super().__init__(
             q_table,
             action_spec,
-            epsilon=0,
+            epsilon=epsilon,
             observation_key=observation_key,
             action_key=action_key,
         )

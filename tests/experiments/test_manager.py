@@ -1,6 +1,7 @@
 """Integration checks from YAML through evaluation and saved artifacts."""
 
 import csv
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -12,13 +13,15 @@ from uqrl.envs import FrozenLakeEnv
 from uqrl.evaluation.references.exact import frozen_lake_transitions
 from uqrl.experiments import ExperimentManager
 from uqrl.experiments.artifacts import save_rollout
+from uqrl.experiments.plan import load_plan
 from uqrl.experiments.progress import _checkpoints
+from uqrl.experiments.results import reindex
 
 
 @pytest.fixture
 def config():
     path = Path(__file__).parents[2] / "examples" / "frozen_lake" / "experiment.yaml"
-    data = yaml.safe_load(path.read_text())
+    data = load_plan(path)[0]
     data["environment"].update(desc=["SFG"], max_steps=5, is_slippery=True)
     data["uncertainty"]["transition"] = [0, 2, 1]
     data["training"]["total_frames"] = 11
@@ -34,7 +37,9 @@ def manager(tmp_path, config):
 
 def test_all_artifacts_and_budget(tmp_path, config):
     folder = manager(tmp_path, config).run()
-    assert folder.parent == tmp_path / "runs" / config["name"]
+    assert folder.parent.parent == tmp_path / "runs"
+    assert folder.parent.name.startswith("separate_lr0.5_eps0.2_")
+    assert folder.name == "seed_42"
     assert yaml.safe_load((folder / "config.yaml").read_text()) == config
     with (folder / "metrics.csv").open() as file:
         rows = list(csv.DictReader(file))
@@ -61,8 +66,7 @@ def test_rng_isolation_and_repeated_runs(tmp_path, config):
     one = first.run()
     two = first.run()
     assert torch.equal(rng, torch.get_rng_state())
-    assert one != two
-    assert (one / "metrics.csv").read_bytes() == (two / "metrics.csv").read_bytes()
+    assert one == two
     config["evaluation"].update(every_frames=3, episodes=4)
     config.pop("uncertainty")
     three = manager(tmp_path, config).run()
@@ -78,6 +82,189 @@ def test_invalid_config_fails_before_training(tmp_path, config):
     with pytest.raises(ValueError, match="every_frames"):
         manager(tmp_path, config)
     assert not (tmp_path / "runs").exists()
+
+
+def read_csv(path):
+    with path.open(newline="") as file:
+        return list(csv.DictReader(file))
+
+
+def comparison_module():
+    path = Path(__file__).parents[2] / "examples" / "frozen_lake" / "compare.py"
+    spec = importlib.util.spec_from_file_location("frozen_lake_compare", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_yaml_plan_expansion(tmp_path, config):
+    config["seed"] = [42, 43, 42]
+    env = config["environment"]
+    config["environment"] = [env, {**env, "is_slippery": False}]
+    algo = config["algorithm"]
+    config["algorithm"] = [
+        {**algo, "learning_rate": [0.1, 0.2]},
+        {**algo, "gamma": 0.9},
+    ]
+    config["policy"] = [
+        config["policy"],
+        {"name": "optimistic", "beta": [1, 2], "epsilon": [0.0, 0.1]},
+    ]
+    path = tmp_path / "plan.yaml"
+    path.write_text(yaml.safe_dump(config))
+    runs = ExperimentManager.plan(path)
+    assert len(runs) == 2 * 2 * 3 * (1 + 2 * 2)
+    assert all(r.config["environment"]["desc"] == ["SFG"] for r in runs)
+    assert all(r.config["uncertainty"]["transition"] == [0, 2, 1] for r in runs)
+    runs[0].config["policy"]["epsilon"] = 1
+    assert runs[1].config["policy"]["epsilon"] == 0.2
+    with pytest.raises(ValueError, match="ExperimentManager.plan"):
+        ExperimentManager(path)
+    assert not (tmp_path / "runs").exists()
+
+
+def test_yaml_variants_comparison_and_reuse(tmp_path, config, monkeypatch, capsys):
+    compare = comparison_module()
+    from uqrl.experiments.__main__ import main
+
+    config["output"] = {"plots": False, "gif": False, "images": False}
+    config["variants"] = [
+        {"seed": [42, 43], "uncertainty": {"enabled": False}},
+        {"seed": [42, 44], "policy": {"name": "optimistic", "beta": 1}},
+    ]
+    path = tmp_path / "experiment.yaml"
+    path.write_text(yaml.safe_dump(config))
+    root = tmp_path / "runs"
+    monkeypatch.setattr("sys.argv", ["run", str(path), "--dry-run"])
+    main()
+    assert "2 configurations, 4 runs" in capsys.readouterr().out
+    assert not root.exists()
+    monkeypatch.setattr("sys.argv", ["run", str(path)])
+    main()
+    rows = read_csv(root / "results.csv")
+    assert len(rows) == 16
+    assert all(row["transition_tv"] == "" for row in rows if row["approach"] == "separate")
+    monkeypatch.setattr(ExperimentManager, "_run", lambda *a: pytest.fail("Retrained"))
+    main()
+    assert read_csv(root / "results.csv") == rows
+    monkeypatch.setattr(compare, "_plots", lambda *a: None)
+    config["variants"][0]["seed"] = 43
+    config["variants"][1]["seed"] = 42
+    path.write_text(yaml.safe_dump(config))
+    monkeypatch.setattr("sys.argv", ["compare", "--config", str(path)])
+    compare.main()
+    report = next((root / "comparison").iterdir())
+    assert len(read_csv(report / "final_metrics.csv")) == 2
+    assert read_csv(report / "pairwise.csv")[0]["n_shared"] == "0"
+    with pytest.raises(ValueError, match="missing"):
+        compare.compare(root, plan=load_plan(path, seeds=[123]))
+
+
+@pytest.mark.parametrize("invalid", [
+    {"policy": []},
+    {"algorithm": {"name": "unknown", "learning_rate": 0.1, "gamma": 1}},
+    {"policy": {"name": "optimistic", "beta": 1}, "uncertainty": {"enabled": False}},
+    {"environment": {"name": "frozen_lake", "desc": ["SFG", "F"], "max_steps": 5,
+                     "is_slippery": False}},
+])
+def test_validate_entire_plan_before_training(tmp_path, config, invalid, monkeypatch):
+    from uqrl.experiments.__main__ import main
+
+    config["variants"] = [{}, invalid]
+    path = tmp_path / "experiment.yaml"
+    path.write_text(yaml.safe_dump(config))
+    monkeypatch.setattr("sys.argv", ["run", str(path)])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    assert not (tmp_path / "runs").exists()
+
+
+def test_sweep_and_cached_comparison(tmp_path, config, monkeypatch):
+    compare = comparison_module()
+    from uqrl.experiments.__main__ import main
+
+    config["output"] = {"plots": False, "gif": False, "images": False}
+    path = manager(tmp_path, config).path
+    root = tmp_path / "runs"
+    monkeypatch.setattr("sys.argv", ["run", str(path), "--seeds", "42", "43",
+                                    "--epsilons", "0.1", "0.2", "--learning-rates", "0.1", "0.5"])
+    main()
+    config["policy"] = {"name": "optimistic", "beta": 1, "epsilon": 0.1}
+    experiment = manager(tmp_path, config)
+    one = experiment.run()
+    experiment.config["policy"]["epsilon"] = 0.2
+    two = experiment.run()
+    assert one.parent != two.parent
+    table = root / "results.csv"
+    rows = read_csv(table)
+    assert len(rows) == 40
+    assert len({r["run"] for r in rows}) == 10
+    assert len({r["config_id"] for r in rows}) == 6
+    assert all(r["transition_tv"] and r["epistemic"] for r in rows)
+    assert all((root / r["run"] / "metrics.csv").exists() for r in rows)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Unexpected training or history read")
+
+    monkeypatch.setattr(ExperimentManager, "_run", forbidden)
+    experiment.config["name"] = "alias"
+    assert experiment.run() == two
+    assert read_csv(table) == rows
+    monkeypatch.setattr(torch, "load", forbidden)
+    # A portable CSV is sufficient even with no run directories.
+    detached = tmp_path / "detached"
+    detached.mkdir()
+    (detached / table.name).write_bytes(table.read_bytes())
+    plotted = []
+    monkeypatch.setattr(compare, "_plots", lambda path, groups, frames: plotted.append(len(groups)))
+    output = compare.compare(detached)
+    assert sorted(plotted) == [2, 4, 6]
+    assert len(read_csv(output / "final_metrics.csv")) == 10
+    assert len(read_csv(output / "summary.csv")) == 6
+    pairs = read_csv(output / "pairwise.csv")
+    assert len(pairs) == 15
+    assert {row["scope"] for row in pairs} == {"between", "separate", "uncertainty_aware"}
+    for pair in pairs:
+        if pair["scope"] == "between":
+            assert pair["seeds"] == "[42]"
+            a, b = [next(float(r["success_rate"]) for r in rows if r["config_id"] == key
+                         and r["seed"] == "42" and r["frames"] == "11")
+                    for key in (pair["config_a"], pair["config_b"])]
+            assert float(pair["success_rate_a_minus_b"]) == pytest.approx(a - b)
+
+
+def test_reindex_and_reuse_legacy_runs(tmp_path, config, monkeypatch):
+    config["output"] = {"plots": False, "gif": False, "images": False}
+    config["policy"] = {"name": "optimistic", "beta": 1}
+    experiment = manager(tmp_path, config)
+    original = experiment.run(run_id="seed_42")
+    experiment.run(run_id="old_duplicate")
+    saved = yaml.safe_load((original / "config.yaml").read_text())
+    del saved["policy"]["epsilon"]
+    (original / "config.yaml").write_text(yaml.safe_dump(saved))
+    root = tmp_path / "runs"
+    reindex(root)
+    monkeypatch.setattr(experiment, "_run", lambda *args: pytest.fail("Unexpected training"))
+    assert experiment.run() == original
+    rows = read_csv(root / "results.csv")
+    assert len(rows) == 4
+    assert all(r["epsilon"] == "0.0" for r in rows)
+
+
+def test_retry_interrupted_run(tmp_path, config, monkeypatch):
+    config["output"] = {"plots": False, "gif": False, "images": False}
+    experiment = manager(tmp_path, config)
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(experiment, "_run", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            experiment.run()
+    assert not (tmp_path / "runs" / "results.csv").exists()
+    assert (experiment.run() / "history.pt").exists()
 
 
 def test_run_id_creates_stable_seed_directory(tmp_path, config):
@@ -133,7 +320,7 @@ def test_optimistic_explores_once_per_unseen_action(tmp_path, config, bonus):
     assert not history["q_table"].any()
 
 
-@pytest.mark.parametrize("extra", [{"beta": -1}, {"bonus": "total"}, {"epsilon": 0.1}])
+@pytest.mark.parametrize("extra", [{"beta": -1}, {"bonus": "total"}, {"epsilon": 1.1}])
 def test_invalid_optimistic_settings(tmp_path, config, extra):
     config["policy"] = {"name": "optimistic", "beta": 1, **extra}
     with pytest.raises(ValueError):

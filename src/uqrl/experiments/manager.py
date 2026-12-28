@@ -1,11 +1,12 @@
 """Run a configured online experiment and keep its results together."""
 
 import csv
-from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import torch
 import yaml
+from filelock import FileLock
 
 from uqrl.algorithms.model_free.value_based.q_learning import TabularQLearning
 from uqrl.collectors.step import StepCollector
@@ -23,9 +24,11 @@ from uqrl.policies.optimistic import OptimisticPolicy
 from uqrl.trainers.online import OnlineTrainer
 from uqrl.uncertainty.decomposition import entropy_decomposition
 from uqrl.uncertainty.estimation import DirichletTransitionEstimator
-from uqrl.utils.configuration import load_config
+from uqrl.utils.configuration import load_config, validate_config
 
+from . import results
 from .artifacts import save_plots, save_rollout
+from .plan import load_plan
 from .progress import save_learning_gif
 
 
@@ -38,9 +41,20 @@ class ExperimentManager:
         Configuration file. Relative output paths resolve from its directory.
     """
 
-    def __init__(self, yaml_path: str | Path) -> None:
+    def __init__(self, yaml_path: str | Path, *, config: dict | None = None) -> None:
         self.path = Path(yaml_path).resolve()
-        self.config = load_config(self.path)
+        if config is None:
+            configs = load_plan(self.path)
+            if len(configs) != 1:
+                raise ValueError("Multiple runs requested. Use ExperimentManager.plan(path).")
+            config = configs[0]
+        self.config = validate_config(config)
+
+    @classmethod
+    def plan(cls, yaml_path: str | Path, **overrides) -> list["ExperimentManager"]:
+        """Build one independent manager per distinct configuration and seed."""
+        configs = load_plan(Path(yaml_path), **overrides)
+        return [cls(yaml_path, config=cfg) for cfg in configs]
 
     def run(self, *, run_id: str | None = None, reuse: bool = False) -> Path:
         """Run an experiment and save the requested figures and media.
@@ -48,29 +62,40 @@ class ExperimentManager:
         Parameters
         ----------
         run_id : str, optional
-            Stable directory name for orchestration, such as ``"seed_42"``.
-            When omitted, a timestamped directory is created.
+            Explicit legacy directory under the YAML name. By default, use
+            the effective configuration and seed and reuse existing results.
         reuse : bool, optional
-            Allow a matching saved history to supply missing figures and
-            media. By default an existing directory raises FileExistsError.
+            Allow reuse also when supplying an explicit run_id.
         """
-        cfg = self.config
-        if run_id is None:
-            run_id = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        elif (
+        cfg = validate_config(self.config)
+        if run_id is not None and (
             not isinstance(run_id, str)
             or run_id in ("", ".", "..")
             or Path(run_id).name != run_id
         ):
             raise ValueError("run_id must be a non-empty directory name.")
-        folder = self.path.parent / cfg["output_dir"] / cfg["name"] / run_id
+        root = (self.path.parent / cfg["output_dir"]).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        with FileLock(root / f".{results.config_id(cfg)}_{cfg['seed']}.lock"):
+            indexed = results.indexed_folder(root, cfg)
+            if run_id is None:
+                folder = indexed or results.run_folder(root, cfg)
+                reuse = True
+            else:
+                folder = root / cfg["name"] / run_id
+            return self._execute(root, folder, reuse, indexed == folder)
+
+    def _execute(self, root: Path, folder: Path, reuse: bool, indexed: bool) -> Path:
+        cfg = self.config
         cached = folder.exists()
         if cached:
             if not reuse:
                 raise FileExistsError(f"Run directory already exists: {folder}")
+            required = ("config.yaml", "metrics.csv", "history.pt")
+            if not all((folder / f).is_file() for f in required):
+                raise ValueError(f"Incomplete run directory: {folder}")
             saved = load_config(folder / "config.yaml")
-            # Output switches may change after training, for example to add GIFs.
-            if any(saved[key] != cfg[key] for key in cfg if key != "output"):
+            if saved["seed"] != cfg["seed"] or results.config_id(saved) != results.config_id(cfg):
                 raise ValueError(f"Saved configuration differs from requested run: {folder}")
 
         params = dict(cfg["environment"])
@@ -82,12 +107,18 @@ class ExperimentManager:
                 if cached:
                     history = torch.load(folder / "history.pt", weights_only=True)
                 else:
-                    folder.mkdir(parents=True)
-                    (folder / "config.yaml").write_text(
-                        yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8"
-                    )
-                    torch.default_generator.manual_seed(cfg["seed"])
-                    history = self._run(folder, env, test_env)
+                    # Publish only complete runs. An interrupted sweep can retry this seed.
+                    folder.parent.mkdir(parents=True, exist_ok=True)
+                    with TemporaryDirectory(dir=folder.parent, prefix=".training-") as temp:
+                        staging = Path(temp)
+                        (staging / "config.yaml").write_text(
+                            yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8"
+                        )
+                        torch.default_generator.manual_seed(cfg["seed"])
+                        history = self._run(staging, env, test_env)
+                        staging.rename(folder)
+                if not cached or not indexed:
+                    results.register(root, folder, saved if cached else cfg, history)
                 self._save_outputs(folder, test_env, history)
             return folder
         finally:
@@ -126,6 +157,7 @@ class ExperimentManager:
                 env.action_spec,
                 estimator,
                 beta=settings["beta"],
+                epsilon=settings["epsilon"],
                 bonus=settings["bonus"],
             )
         else:

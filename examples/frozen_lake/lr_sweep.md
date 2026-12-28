@@ -13,7 +13,13 @@ that the posterior-driven exploration helps.
 
 ## Setup
 
-Both YAML files were used unchanged, apart from these overrides:
+This section records the original run layout. The [current workflow](README.md#run-a-grid-of-configurations)
+assigns configuration IDs automatically. To compare just these saved runs, use
+`PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --runs-dir examples/frozen_lake/runs/lr_sweep --reindex`.
+The generated report uses sampled success rates. The exact probabilities below
+come from the additional analysis of the saved Q-tables.
+
+The historical sweep used the two policy settings now in [experiment.yaml](experiment.yaml) with the following overrides.
 
 | Setting | Values |
 | --- | --- |
@@ -23,7 +29,7 @@ Both YAML files were used unchanged, apart from these overrides:
 | `output_dir` | `runs/lr_sweep` |
 | `output` | plots, images and GIFs disabled |
 
-The settings that stay fixed are as in the YAML files:
+The shared settings were held fixed throughout the sweep.
 
 - slippery 4×4 map, 50,000 training frames, γ = 0.99;
 - epsilon = 0.2 for the separate policy;

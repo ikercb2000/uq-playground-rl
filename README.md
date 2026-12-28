@@ -7,7 +7,7 @@ An agent can learn to cross a lake and still be unsure about the ice. This packa
 
 The package uses PyTorch and TensorDict. The CPU FrozenLake examples compare ε-greedy exploration with two ways of using the evidence collected by a Dirichlet estimator to choose actions.
 
-[Implementation guide](docs/README.md) · [FrozenLake examples](examples/frozen_lake/README.md) · [Separate experiment](examples/frozen_lake/experiment_separate.yaml) · [Uncertainty-aware experiment](examples/frozen_lake/experiment_uncertainty_aware.yaml)
+[Implementation guide](docs/README.md) · [FrozenLake examples](examples/frozen_lake/README.md) · [Experiment settings](examples/frozen_lake/experiment.yaml)
 
 ## First experiment
 
@@ -15,12 +15,12 @@ You need Python `>=3.13,<4` and Poetry 2. Run the commands from the repository r
 
 ```bash
 poetry install --no-root
-PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment_separate.yaml
+PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment.yaml --seeds 42
 ```
 
 In PowerShell, set `$env:PYTHONPATH = "src"` and run the second command starting from `poetry run`.
 
-The terminal prints the path of a new folder in `examples/frozen_lake/runs/frozen_lake_separate/`. This experiment trains for 50,000 transitions and evaluates 100 episodes at the start and every 1,000 steps, including the last one. To run the version that uses uncertainty when making decisions, replace the file with `experiment_uncertainty_aware.yaml`.
+This quick start runs both policies with seed 42. The terminal prints each new or reused folder under `examples/frozen_lake/runs/`. Each run trains for 50,000 transitions and evaluates 100 episodes at the start and every 1,000 steps. Omit `--seeds 42` to run the six seeds in the YAML.
 
 | Run file | What you can inspect |
 | --- | --- |
@@ -34,7 +34,7 @@ The terminal prints the path of a new folder in `examples/frozen_lake/runs/froze
 
 ## Exploring with uncertainty
 
-In each cell, [`OptimisticPolicy`](src/uqrl/policies/optimistic.py) computes a score per action and breaks ties at random among the maxima.
+In each cell, [`OptimisticPolicy`](src/uqrl/policies/optimistic.py) chooses a uniformly random action with probability `policy.epsilon` (default 0). Otherwise it maximises the following score and breaks ties uniformly.
 
 $$
 \operatorname{score}(s,a) = Q(s,a) + \beta\,u(s,a)
@@ -42,33 +42,27 @@ $$
 
 | Configuration | How it explores during training |
 | --- | --- |
-| [Separate components](examples/frozen_lake/experiment_separate.yaml) | With probability 0.2 it chooses at random. The estimator observes the transitions and the policy only queries Q. |
-| [Uncertainty-aware policy](examples/frozen_lake/experiment_uncertainty_aware.yaml) | With `bonus: epistemic`, it queries the Dirichlet posterior and rewards actions by the information expected about their destinations. |
-| [Visits](examples/frozen_lake/experiment_count.yaml) | With `bonus: count`, it uses $u=1/\sqrt{1+N(s,a)}$. It favours rarely tried actions. |
+| Separate components | With probability 0.2 the agent chooses at random. The estimator observes the transitions and the policy only queries Q. |
+| Uncertainty-aware policy | With `bonus: epistemic`, the policy queries the Dirichlet posterior and rewards actions by the information expected about their destinations. |
+| Visits (optional) | With `bonus: count`, the policy uses $u=1/\sqrt{1+N(s,a)}$. It favours rarely tried actions. |
 
-To run only the experiment with the epistemic bonus, use
-
-```bash
-PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment_uncertainty_aware.yaml
-```
+Edit the `policy` list in [experiment.yaml](examples/frozen_lake/experiment.yaml) to choose which policies to run. The count variant is commented out.
 
 Both optimistic variants require `uncertainty.enabled: true`. The `policy.beta` parameter sets the weight of exploration. With zero, actions are chosen by Q. The visits example uses 0.5 and the epistemic one uses 1.0 as starting points, because the two measures have different scales. The second measures uncertainty about the transitions in nats. An action can remain slippery even when its probabilities are already well known.
 
 The bonus only matters when choosing the action during training. Q-learning learns from the environment reward. Evaluations and GIFs show the greedy policy over Q. This lets you measure what the agent has learned once it stops exploring.
 
-## Generating the individual figures and the comparison
+## Train once and compare saved results
 
-From the root, a single command runs the two main experiments with the same seeds.
+The YAML defines the full experiment. Use a list for any scalar hyperparameter to try several values. Each policy entry has its own settings. The runner validates all combinations, reuses completed runs and fills in missing images and plots requested by the YAML.
 
 ```bash
-PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --seeds 42 43 44
+PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment.yaml --dry-run
+PYTHONPATH=src poetry run python -m uqrl.experiments examples/frozen_lake/experiment.yaml
+PYTHONPATH=src poetry run python examples/frozen_lake/compare.py --config examples/frozen_lake/experiment.yaml
 ```
 
-1. **ε-greedy with independent UQ.** Each seed has its own Q-table and its own posterior in `runs/frozen_lake_separate/seed_<seed>/`.
-2. **Exploration with UQ.** The process is repeated in `runs/frozen_lake_uncertainty_aware/seed_<seed>/`. In both folders, each seed includes its seven figures and `learning.gif` in `plots/`, plus images and `episode.gif` in `media/`, according to the `output` block of its YAML.
-3. **Comparison.** Once the six runs are ready, `runs/comparison/<timestamp>/` gathers the curves with bootstrap bands and the final results. `metrics.csv` keeps every evaluation per seed and `final_metrics.csv` summarises the last one. Paths are relative to `examples/frozen_lake/`.
-
-If a compatible run already exists, the program uses `history.pt` to fill in any missing figures and GIFs. You can enable outputs in the YAML and repeat the command without training again. If you change parameters such as `beta` or the budget, use another `name` in the YAML to store the new experiment separately.
+Every run contributes one row per checkpoint to `runs/results.csv`. The comparison command reads that table without training. With `--config` it selects the exact configuration and seed pairs in the YAML. Omit the flag to compare the entire archive. See the [FrozenLake guide](examples/frozen_lake/README.md#run-a-grid-of-configurations) for variants, grids and importing older runs.
 
 ![Comparison of the policies during training on FrozenLake](examples/frozen_lake/assets/plots/comparison.png)
 
@@ -76,7 +70,7 @@ The curve shows the success of the greedy policy at each evaluation. With only t
 
 ## Using it from Python
 
-As an alternative to the terminal, open `PYTHONPATH=src poetry run python` from the root. This example runs a new experiment and reads the last estimate.
+As an alternative to the terminal, open `PYTHONPATH=src poetry run python` from the root. This example trains or reuses an experiment and reads the last estimate.
 
 ```python
 import torch
@@ -84,7 +78,8 @@ import torch
 from uqrl.experiments import ExperimentManager
 from uqrl.uncertainty.decomposition import entropy_decomposition
 
-folder = ExperimentManager("examples/frozen_lake/experiment_separate.yaml").run()
+plan = ExperimentManager.plan("examples/frozen_lake/experiment.yaml")
+folder = plan[0].run()  # Inspect just the first policy and seed.
 history = torch.load(folder / "history.pt", weights_only=True)
 
 alpha = history["alpha"][-1, 0, 1]  # Last checkpoint, state 0, action down
@@ -114,7 +109,6 @@ The first number describes **one destination**. The epistemic uncertainty summar
 ## Choose the next step
 
 - **Inspect a transition** with the [minimal example in the guide](docs/README.md#one-transition-step-by-step).
-- **Train without YAML** with [Q-learning](examples/frozen_lake/q_learning.py) or [study the UQ of a fixed transition](examples/frozen_lake/bayesian_uq.py).
 - **Interpret the figures** with the [visualisation example](examples/frozen_lake/plots.py) and its [seven figures](examples/frozen_lake/assets/plots/).
 - **Implement a variant** following the [architecture guide](docs/README.md) and the [interface tests](tests/core/test_interfaces.py).
 - **Check the package** with `PYTHONPATH=src poetry run python -m pytest -q`. On a machine without a display you can set `MPLBACKEND=Agg`.

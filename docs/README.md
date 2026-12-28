@@ -159,7 +159,7 @@ In ε-greedy, ε is spread over all actions and the rest over the actions tied a
 
 ### Using the posterior to explore
 
-[`OptimisticPolicy`](../src/uqrl/policies/optimistic.py) inherits from `EpsilonGreedyPolicy` with ε = 0. It overrides `_scores(states)` and reuses observation validation, uniform tie-breaking and sampling. In FrozenLake, `observation` and `state` identify the same cell. To use this policy in another environment, check that both indices correspond.
+[`OptimisticPolicy`](../src/uqrl/policies/optimistic.py) inherits from `EpsilonGreedyPolicy` with configurable ε (default 0). It overrides `_scores(states)` and reuses observation validation, uniform tie-breaking and sampling. In FrozenLake, `observation` and `state` identify the same cell. To use this policy in another environment, check that both indices correspond.
 
 1. Before deciding, query `estimator.alpha[states]`. Its shape is `[*B, A, S]` because we still want to compare **all** actions. The estimator's usual query with state and action would only return `[*B, S]`.
 2. Reduce the destination axis to get one bonus per action. With `count`, compute $N(s,a)=\sum_{s'}(\alpha_{sas'}-\mathrm{prior})$ and use $u=1/\sqrt{1+N(s,a)}$. With `epistemic`, use $u=H(\mathbb E[p])-\mathbb E[H(p)]$ through `entropy_decomposition`. This difference measures how much we expect to learn about the distribution by observing another destination.
@@ -299,19 +299,19 @@ TV is half the L1 distance and lies between 0 and 1. KL is directional and measu
 
 [Configuration](../src/uqrl/utils/configuration.py) · [Manager](../src/uqrl/experiments/manager.py) · [Outputs](../src/uqrl/experiments/artifacts.py) · [GIF](../src/uqrl/experiments/progress.py) · [Tests](../tests/experiments/test_manager.py)
 
-1. `load_config` uses `yaml.safe_load`, validates the supported fields and names and fills in output options. `ExperimentManager(path)` reads the file when it is constructed. If you edit the YAML, create another instance.
-2. `run()` creates a timestamped directory and two environments. A new call starts from scratch. The evaluation environment and the greedy policy share, respectively, the configuration and the learned table with their training counterparts.
+1. [`ExperimentManager.plan(path)`](../src/uqrl/experiments/plan.py) expands the YAML into independent managers. Within each variant, section alternatives and scalar choices form a Cartesian product. Maps and transition triples stay intact. The full plan is validated and deduplicated by configuration ID and seed before execution. `ExperimentManager(path)` accepts a single run. `load_config` reads the resolved settings of a saved run.
+2. `run()` looks up the effective configuration and seed under the YAML output directory. A missing run starts training. The evaluation environment and the greedy policy share, respectively, the configuration and the learned table with their training counterparts.
 3. `_run()` evaluates at step zero, at each interval and when the budget runs out, even if a short stretch remains. The manager calls `trainer.step()` so it can interleave evaluations. The environment uses a local generator. The policy's tie-breaks use the PyTorch generator. The manager isolates that generator during evaluations and reuses its seeds to compare policies.
 4. At each evaluation it saves aggregated metrics and copies of Q and, when applicable, of `alpha`. With `K` evaluations, `history.pt` holds a dictionary of tensors with `q_table[K, S, A]` and optionally `alpha[K, S, A, S]`. Compute `K = 1 + ceil(total_frames / every_frames)`, counting the initial evaluation. The CSV describes the pair and destination selected in the YAML. The history is used for analysis and replays. `ExperimentManager.run(run_id="seed_42")` lets an orchestrator store a run under a stable name. Resuming a run exactly would also require restoring the collector and the generators, among other state.
-5. The manager discards the TD metrics of each step and the individual returns after aggregating them. To study TD errors, keep the return value of `trainer.step()`. To compute intervals over episodes, keep `results` before summarising them. To know the risk across training runs, use several independent seeds. `examples/frozen_lake/compare.py` runs the two main configurations with shared seeds and computes curves for performance, visits, epistemic uncertainty, TV error, KL error and a final summary.
+5. The manager discards the TD metrics of each step and the individual returns after aggregating them. To study TD errors, keep the return value of `trainer.step()`. To compute intervals over episodes, keep `results` before summarising them. To measure variability across independent training runs, use several seeds.
 
 ### Separating training, visualisation and comparison
 
-[`compare.py`](../examples/frozen_lake/compare.py) calls `manager.run(run_id="seed_42", reuse=True)` for each combination of experiment and seed. It first completes the individual outputs of both policies and then reads the histories to draw the joint curves. Each row of the `[seeds, evaluations]` matrix is an independent training run.
+[`results.py`](../src/uqrl/experiments/results.py) assigns a stable ID to the validated environment, algorithm, policy, training, evaluation and uncertainty settings. The seed selects a subdirectory. File names, YAML names and output switches do not affect the ID. Use a separate output directory when changing the learning code.
 
-The manager gets the history from `_run()` in a new run or from `history.pt` in a saved run. To reuse it, it checks that every field except `output` matches. In both cases `_save_outputs()` uses the same data to generate the missing files. The UQ figures read the saved concentrations, `learning.gif` replays several Q-tables and `episode.gif` uses the last one. The replays use their own seeds and leave the history, the metrics and the original configuration untouched.
+The manager registers completed runs in `results.csv` before rendering. It copies the individual checkpoint metrics, adds run metadata and derives TV and KL errors from the posterior and the reference dynamics. Updates replace rows for the same configuration and seed under a file lock. A cached call can add missing figures and GIFs from `history.pt` while keeping the original configuration and numerical files intact.
 
-If you change the learning code without changing the YAML, the program cannot detect that change when comparing configurations. Use a new experiment name to train again. By default, `run()` without an identifier still creates a timestamped folder.
+[`compare.py`](../examples/frozen_lake/compare.py) builds reports from that CSV. Each curve represents one configuration across seeds. The final tables include both per-configuration statistics and pairwise differences on shared seeds. Use `--reindex` to rebuild the table from complete run folders, including older layouts. See the [commands and output schema](../examples/frozen_lake/README.md#compare-saved-results).
 
 ### Adding a figure
 
@@ -396,7 +396,7 @@ With Q initialised to zero, the fixed tie-break makes the agent ask for left rep
 
 1. **Test the piece from Python.** Place it next to its closest variant in `src/uqrl/`. If the only change is how you choose actions, you can keep the environment, the algorithm and the collector.
 2. **Write tests in the matching folder under `tests/`.** Include the smallest case you can compute by hand, a batch, invalid inputs and the behaviour after a reset. If there is persistent state, save it and load it again.
-3. **Wire up the YAML once it works.** The file currently accepts specific names and the manager imports the classes explicitly. To add another policy, extend the valid fields and names in `load_config` and its construction in `ExperimentManager._run`. Decide which policy to evaluate and how to rebuild it in the GIF. For another environment, also review the exact reference, the actions, the success criterion and the rendering.
+3. **Wire up the YAML once it works.** The file currently accepts specific names and the manager imports the classes explicitly. To add another policy, extend the valid fields and names in `validate_config` and its construction in `ExperimentManager._run`. Decide which policy to evaluate and how to rebuild it in the GIF. For another environment, also review the exact reference, the actions, the success criterion and the rendering.
 4. **Test the integration.** Check that the visit count matches the training data, that evaluation does not change Q or the posterior, that no run overwrites the previous one and that disabling UQ still works.
 
 ```bash
