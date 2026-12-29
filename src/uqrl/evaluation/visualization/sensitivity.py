@@ -12,6 +12,14 @@ from uqrl.core import Tensor
 from ._common import BLUE, INK, array, chart, percent
 
 
+def _t_half_width(values: np.ndarray, confidence: float) -> float | None:
+    """Student t interval across independent seeds, undefined for a single run."""
+    n = values.size
+    if n < 2:
+        return None
+    return t.ppf((1 + confidence) / 2, n - 1) * values.std(ddof=1) / np.sqrt(n)
+
+
 def plot_paired_differences(
     differences: Mapping[str, Tensor],
     *,
@@ -41,9 +49,8 @@ def plot_paired_differences(
         values = array(data, 1)
         n = values.size
         first = row == 0
-        if n > 1:
-            # Runs are few, so use t quantiles rather than a normal or bootstrap interval.
-            half = t.ppf((1 + confidence) / 2, n - 1) * values.std(ddof=1) / np.sqrt(n)
+        half = _t_half_width(values, confidence)
+        if half is not None:
             ax.errorbar(values.mean(), row, xerr=half, fmt="none", color=color, lw=2.2,
                         capsize=5, capthick=2.2, zorder=3)
         ax.plot(values.mean(), row, "D" if name == pooled else "o", ms=9, color=color,

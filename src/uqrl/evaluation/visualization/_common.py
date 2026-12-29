@@ -6,6 +6,7 @@ import numpy as np
 import scienceplots  # noqa: F401  Registers the "science" styles with matplotlib.
 from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
+from matplotlib.colors import to_hex
 
 from uqrl.core import Tensor
 
@@ -14,6 +15,12 @@ RED = "#ec4647"
 TEAL = "#008474"
 ORANGE = "#c45323"
 INK = "#162c45"
+
+# Use the saturated tab20 colours before their lighter counterparts.
+COMPARISON_COLORS = tuple(
+    to_hex(color) for offset in (0, 1) for color in plt.cm.tab20.colors[offset::2]
+)
+HEATMAP_CMAP = "viridis"
 
 # SciencePlots targets 3.5-inch figures; these figures are about twice as wide.
 SIZES = {"font.size": 10, "axes.titlesize": 11, "legend.fontsize": 9}
@@ -29,6 +36,11 @@ def percent(value: float) -> str:
     """Format a share for labels; LaTeX would read a bare % as a comment."""
     text = f"{value:.0%}"
     return text.replace("%", r"\%") if plt.rcParams["text.usetex"] else text
+
+
+def heatmap_text(level: float) -> str:
+    """Keep annotations legible on the dark and light ends of the heatmap."""
+    return "white" if level < 0.55 else "#071725"
 
 
 def array(data: Tensor, ndim: int | None = None) -> np.ndarray:

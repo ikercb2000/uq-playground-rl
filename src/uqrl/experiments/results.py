@@ -150,6 +150,7 @@ METRICS = (
     "frames", "updates", "success_rate", "mean_return", "mean_episode_length",
     "truncation_rate", "cutoff_rate", "visits", "probability", "total",
     "aleatoric", "epistemic", "transition_tv", "transition_kl",
+    "pairs_100", "mean_transition_tv",
 )
 
 
@@ -182,22 +183,29 @@ def _rows(root, path, cfg, history):
         state, action, outcome = uq["transition"]
         lake = FrozenLakeEnv(**{k: v for k, v in env.items() if k != "name"})
         try:
-            truth = frozen_lake_transitions(lake)[state, action]
+            truth = frozen_lake_transitions(lake)
         finally:
             lake.close()
-        alpha = history["alpha"][:, state, action].double()
-        estimate = alpha / alpha.sum(-1, keepdim=True)
+        alpha = history["alpha"].double()
+        posterior = alpha / alpha.sum(-1, keepdim=True)
+        estimate = posterior[:, state, action]
         # Older histories rounded the scalar UQ metrics to float32. Their
         # concentrations retain the original precision, even without a seed CSV.
         if not from_csv and history["probability"].dtype == torch.float32:
-            parts = entropy_decomposition(alpha)
+            parts = entropy_decomposition(alpha[:, state, action])
             for i, row in enumerate(rows):
                 row["probability"] = estimate[i, outcome].item()
                 row.update({k: v[i].item() for k, v in parts.items()})
-        tv = total_variation_distance(estimate, truth)
-        kl = kl_divergence(truth, estimate)
-        for row, distance, divergence in zip(rows, tv.tolist(), kl.tolist(), strict=True):
-            row.update(transition_tv=distance, transition_kl=divergence)
+        tv = total_variation_distance(posterior, truth)
+        kl = kl_divergence(truth[state, action], estimate)
+        # Include unvisited pairs at their prior, but never absorbing states.
+        active = torch.tensor([tile in "SF" for tile in "".join(env["desc"])])
+        visits = (alpha.sum(-1) - alpha.size(-1) * uq["prior"]).round()
+        covered = (visits[:, active] >= 100).sum((1, 2))
+        mean_tv = tv[:, active].mean((1, 2))
+        for i, row in enumerate(rows):
+            row.update(transition_tv=tv[i, state, action].item(), transition_kl=kl[i].item(),
+                       pairs_100=covered[i].item(), mean_transition_tv=mean_tv[i].item())
     for row in rows:
         yield {**metadata, **{key: row.get(key) for key in METRICS}}
 
@@ -222,7 +230,7 @@ def save_metrics(directory: Path, rows: list[dict]) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     rows = sorted(rows, key=lambda row: (int(row["seed"]), int(row["frames"])))
     _publish(directory / "metrics.csv", (
-        {key: row[key] for key in ("seed", *METRICS)} for row in rows
+        {key: row.get(key) for key in ("seed", *METRICS)} for row in rows
     ))
 
 

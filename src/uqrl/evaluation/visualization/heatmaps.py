@@ -10,7 +10,7 @@ from matplotlib.figure import Figure
 
 from uqrl.core import Tensor
 
-from ._common import INK, array
+from ._common import HEATMAP_CMAP, INK, array, heatmap_text
 
 
 def _grid(values: Tensor, desc: Sequence[str]) -> np.ma.MaskedArray:
@@ -26,7 +26,7 @@ def _grid(values: Tensor, desc: Sequence[str]) -> np.ma.MaskedArray:
 
 
 def _draw(ax: Axes, grid, desc, title, norm, fmt):
-    image = ax.imshow(grid, cmap="viridis", norm=norm)
+    image = ax.imshow(grid, cmap=HEATMAP_CMAP, norm=norm)
     ax.set_facecolor("#e6edf2")
     ax.set_title(title, pad=10)
     ax.set(xticks=[], yticks=[])
@@ -42,7 +42,7 @@ def _draw(ax: Axes, grid, desc, title, norm, fmt):
         else:
             value = grid[r, c]
             label = ("S\n" if tile == "S" else "") + format(value, fmt)
-            color = "white" if norm(value) < 0.55 else "#071725"
+            color = heatmap_text(norm(value))
         ax.text(c, r, label, ha="center", va="center", color=color, weight="bold")
     return image
 

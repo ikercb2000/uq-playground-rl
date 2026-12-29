@@ -9,9 +9,10 @@
 ## Configured experiments
 
 [experiment.yaml](experiment.yaml) defines both policies, the six seeds and
-the shared training and evaluation settings. With five learning rates, three
-epsilons per policy and three optimistic beta values, the plan contains
-5 × (3 + 3 × 3) × 6 = 360 runs. Use the preview to check the count after edits.
+the shared training and evaluation settings. With three learning rates, three
+nonzero epsilons, an extra epsilon of zero for the epistemic policy and three
+bonus weights, the plan contains 3 × (3 + 4 × 3) × 6 = 270 runs.
+Use the preview to check the count after edits.
 Run these commands from the repository root with Poetry installed.
 
 ```bash
@@ -199,7 +200,11 @@ evaluation to the execution's `results.csv`. The default 50,000-frame budget
 gives 51 rows per seed. The key is `(config_id, seed, frames)`. Columns include
 the approach, parameters, map, evaluation schedule, run path relative to the
 execution folder, individual metrics and TV and KL errors for the selected
-state-action pair. Fields that require a posterior are empty when UQ is disabled.
+state-action pair. Two columns also summarise all nonterminal state-action pairs.
+`pairs_100` counts those with at least 100 visits and `mean_transition_tv` averages
+the TV distance between the posterior mean and the exact transition distribution.
+Unvisited pairs contribute their prior. Fields that require a posterior are empty
+when UQ is disabled.
 
 A configuration and seed that an earlier execution in the same `output_dir`
 already trained is not trained again. Its history is hard-linked into the new
@@ -222,6 +227,7 @@ runs/
     └── comparison/
         ├── metrics.csv, final_metrics.csv, summary.csv, pairwise.csv, top_6.csv
         ├── comparison PNGs, <bonus>_vs_epsilon_greedy.png
+        ├── coverage_error.png, epsilon_averaged.png, success_differences.png
         ├── pure_<bonus>_vs_epsilon_greedy.png   (bonus runs with epsilon 0)
         ├── by_lr_epsilon/lr_0.1_eps_0.05/   (+ final_difference.png)
         ├── by_learning_rate/lr_0.1/, <metric>.png grids
@@ -268,6 +274,24 @@ evaluation schedules get separate `protocol_<i>/` reports.
 - Curves show means across available seeds with pointwise 95% bootstrap bands for multiple seeds. Box plots show final performance. Each approach with multiple configurations also gets its own plots when both approaches are present. UQ curves require a common tracked transition and UQ data.
 - Success rates come from sampled greedy evaluation episodes. The historical learning-rate study below used an additional exact calculation.
 
+### Epistemic exploration overview
+
+Running `compare.py` with the default experiment writes three SciencePlots PNGs
+in the selected execution's `comparison/` folder alongside the other plots.
+For a CSV created before the two map-wide metrics were
+added, run the comparison once with `--reindex` and the saved histories present.
+This recomputes the metrics without training. An older standalone CSV still
+supports the success comparison.
+
+The overview and paired comparisons use blue for epsilon-greedy, purple for
+hybrid and orange for pure epistemic exploration. Detailed curves use these
+colours for the first setting of each family and additional tab20 colours for
+the other settings. The heatmaps use viridis, as in the state and action plots.
+
+- `coverage_error.png` averages coverage and TV across runs of each policy family at each checkpoint. The default map has 11 nonterminal states and four actions, giving 44 pairs. The TV axis follows the `transition_tv` log-scale setting.
+- `epsilon_averaged.png` compares the hybrid policy with epsilon-greedy at the final checkpoint. Each cell averages over matching nonzero epsilons within each shared seed, then over seeds. Positive values mean higher success in percentage points, more covered pairs or lower TV error. Each panel has its own colour scale centred on zero.
+- `success_differences.png` combines the hybrid and pure epistemic comparisons below in percentage points. The left panel averages all checkpoints, including step zero. The right panel uses the final checkpoint. Bars show 95% Student t intervals across paired seeds when at least two are available.
+
 ### Read the comparison plots
 
 Start with `by_lr_epsilon/` to compare policies and bonus strengths at the same
@@ -292,7 +316,7 @@ only the seeds both have and subtract run by run, seed by seed.
 - `by_lr_epsilon/*/final_difference.png` shows one box per bonus strength `b`: the final success rate and TV error of the bonus minus those of its epsilon-greedy pair.
 - `by_learning_rate/lr_*/final_difference.png` does the same after averaging over epsilon. Each box is the bonus minus epsilon-greedy, both averaged over the same epsilon values, which equals the mean of the matched differences. A bonus setting with epsilon 0 has no epsilon-greedy run at the same epsilon, so it is compared with epsilon-greedy averaged over its nonzero epsilon values.
 - `by_learning_rate/<metric>.png` puts one panel per learning rate in a three-column grid for mean return, success rate, TV and KL error. Each policy setting is averaged over its nonzero epsilon values within each seed, and epsilon 0 gets its own curve. The bands are 95% bootstrap intervals across seeds, and the y-axis is shared.
-- `<bonus>_vs_epsilon_greedy.png` shows the success rate difference between the bonus and epsilon-greedy for each learning rate. Each seed's difference averages all matched epsilon and `b` pairs. The left panel averages it over every checkpoint, so it rewards learning sooner. The right panel uses the final checkpoint. Grey dots are seeds. Blue markers are their mean with a 95% Student t interval. `All` averages each seed over learning rates. Its plotting function is `uqrl.evaluation.visualization.plot_paired_differences`. Epsilon 0 runs are not part of it, because epsilon-greedy has no run at epsilon 0.
+- `<bonus>_vs_epsilon_greedy.png` shows the success rate difference between the bonus and epsilon-greedy for each learning rate. Each seed's difference averages all matched epsilon and `b` pairs. The left panel averages it over every checkpoint, so it rewards learning sooner. The right panel uses the final checkpoint. Grey dots are seeds. Coloured markers show their mean with a 95% Student t interval. `All` averages each seed over learning rates. Its plotting function is `uqrl.evaluation.visualization.plot_paired_differences`. Epsilon 0 runs are not part of it, because epsilon-greedy has no run at epsilon 0.
 - `pure_<bonus>_vs_epsilon_greedy.png` is the same plot for the pure bonus policy, with epsilon 0. Each seed's difference is the pure policy minus epsilon-greedy averaged over epsilon, then averaged over `b`.
 
 All curves and final box plots outside `by_*` show up to six configurations.

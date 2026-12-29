@@ -109,6 +109,23 @@ def read_csv(path):
         return list(csv.DictReader(file))
 
 
+def test_map_wide_metrics_include_unvisited_pairs_and_exclude_terminals(tmp_path, config):
+    from uqrl.experiments.results import _rows
+
+    config["environment"]["is_slippery"] = False
+    config["uncertainty"]["prior"] = 2.0
+    config["training"]["total_frames"] = 100
+    config["evaluation"]["every_frames"] = 99
+    frames = torch.tensor([0, 99, 100])
+    alpha = torch.full((3, 3, 4, 3), 2.0, dtype=torch.float64)
+    alpha[:, 0, 0, 0] += frames  # Left at the start stays in place.
+    history = dict(alpha=alpha, frames=frames, probability=torch.zeros(3, dtype=torch.float64))
+    rows = list(_rows(tmp_path, tmp_path / "run.pt", config, history))
+    assert [r["pairs_100"] for r in rows] == [0, 0, 1]
+    assert rows[-1]["mean_transition_tv"] == pytest.approx((7 * 2 / 3 + 4 / 106) / 8)
+    assert rows[-1]["transition_tv"] == pytest.approx(2 / 3)
+
+
 def test_parallel_cli_matches_serial_and_reuses_history(tmp_path, config, monkeypatch, capsys):
     from uqrl.experiments.__main__ import main
 
@@ -393,7 +410,7 @@ def test_log_scale_curves(tmp_path, config, monkeypatch):
                            total_frames="10", every_frames="10", approach=approach,
                            learning_rate="0.1", epsilon=eps, bonus="" if greedy else "epistemic",
                            beta="" if greedy else "1", gamma="0.99", prior="1",
-                           uq_enabled="True", transition="[0, 1, 4]")
+                           uq_enabled="True", transition="[0, 1, 4]", map="SFFFG")
                 rows.append(row)
     scales = {}
 
@@ -403,6 +420,8 @@ def test_log_scale_curves(tmp_path, config, monkeypatch):
     monkeypatch.setattr(compare.plt.Figure, "savefig", record_figure)
     output = tmp_path / "report"
     compare._report(output, rows, ["transition_tv", "epistemic"])
+    assert scales[output / "coverage_error.png"] == {"linear", "log"}
+    assert scales[output / "epsilon_averaged.png"] == {"linear"}
     for folder in (output, output / "by_lr_epsilon" / "lr_0.1_eps_0.1",
                    output / "by_learning_rate" / "lr_0.1"):
         assert scales[folder / "transition_tv.png"] == {"log"}
@@ -521,7 +540,7 @@ def test_sweep_and_cached_comparison(tmp_path, config, monkeypatch):
             assert float(pair["success_rate_a_minus_b"]) == pytest.approx(a - b)
 
 
-def test_epsilon_zero_is_its_own_setting():
+def test_epsilon_zero_is_its_own_setting(tmp_path, monkeypatch):
     compare = comparison_module()
     groups = {}
     for approach, epsilons in (("epsilon_greedy", ("0.1", "0.2")),
@@ -530,22 +549,55 @@ def test_epsilon_zero_is_its_own_setting():
         for eps in epsilons:
             key = f"{approach}-{eps}"
             row = dict.fromkeys(compare.METRICS, "0.5")
-            row.update(config_id=key, approach=approach, epsilon=eps, learning_rate="0.1",
+            row.update(config_id=key, approach=approach, epsilon=eps, learning_rate="0.1", map="SFG",
                        bonus="" if greedy else "epistemic", beta="" if greedy else "1",
                        gamma="0.99", prior="1", uq_enabled="True", transition="[0, 1, 4]",
+                       pairs_100="1" if greedy else "3", mean_transition_tv="0.3" if greedy else "0.1",
                        success_rate=str(float(eps) + (0 if greedy else 0.5)))
-            groups[key] = {42: [row]}
+            groups[key] = {42: [dict(row, success_rate="0"), row]}
 
     averaged, matches = compare._average_epsilon(groups)
     zero = "Pure-epistemic b=1"
     assert set(averaged) == {compare.GREEDY, "Epistemic b=1", zero}
     # Epsilon 0 stays out of the mean of the exploring setting.
-    assert float(averaged["Epistemic b=1"][42][0]["success_rate"]) == pytest.approx(0.65)
+    assert float(averaged["Epistemic b=1"][42][-1]["success_rate"]) == pytest.approx(0.65)
     assert averaged["Epistemic b=1"][42][0]["epsilon"] == "mean"
-    assert float(averaged[zero][42][0]["success_rate"]) == pytest.approx(0.5)
+    assert float(averaged[zero][42][-1]["success_rate"]) == pytest.approx(0.5)
     assert averaged[zero][42][0]["epsilon"] == "0.0"
     # Without an epsilon-greedy run at epsilon 0, it is compared with the mean over epsilon.
     assert matches == {"Epistemic b=1": compare.GREEDY, zero: compare.GREEDY}
+
+    figures = {}
+
+    def record(figure, path, **kwargs):
+        figures[path.name] = figure
+
+    monkeypatch.setattr(compare.plt.Figure, "savefig", record)
+    frames = torch.tensor([0, 10])
+    by_lr = {0.1: (averaged, matches)}
+    summary = [runs[42][-1] for runs in groups.values()]
+    compare._epistemic_overview(tmp_path, groups, by_lr, frames, [])
+    compare._bonus_effects(tmp_path, groups, summary, compare._baselines(summary), by_lr, frames)
+    assert set(figures) == {
+        "coverage_error.png", "epsilon_averaged.png", "success_differences.png",
+        "epistemic_vs_epsilon_greedy.png", "pure_epistemic_vs_epsilon_greedy.png",
+    }
+    heatmaps = figures["epsilon_averaged.png"].axes
+    assert all(ax.images[0].get_cmap().name == "viridis" for ax in heatmaps)
+    assert [ax.images[0].get_array().item() for ax in heatmaps] == pytest.approx([50, 2, 0.2])
+    average, final = figures["success_differences.png"].axes
+    assert [t.get_text() for t in average.texts] == ["$+25.0$", "$+17.5$"]
+    assert [t.get_text() for t in final.texts] == ["$+50.0$", "$+35.0$"]
+    colors = compare._curve_colors([runs[42][0] for runs in averaged.values()])
+    expected = [colors[compare.GREEDY], colors["Epistemic b=1"], colors[zero]]
+    assert len(set(expected)) == 3
+    for ax in figures["coverage_error.png"].axes:
+        assert [line.get_color() for line in ax.lines] == expected
+    for ax in (average, final):
+        assert [t.get_color() for t in ax.texts] == expected[1:]
+    for prefix, color in zip(("", "pure_"), expected[1:]):
+        for ax in figures[f"{prefix}epistemic_vs_epsilon_greedy.png"].axes:
+            assert ax.lines[1].get_color() == color
 
 
 def test_comparison_top_six_outside_filtered_folders(tmp_path, monkeypatch):

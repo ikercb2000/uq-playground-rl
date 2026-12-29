@@ -4,7 +4,7 @@ import csv
 import shutil
 from argparse import ArgumentParser
 from collections import defaultdict
-from itertools import combinations
+from itertools import combinations, cycle
 from math import ceil
 from pathlib import Path
 from statistics import mean, stdev
@@ -15,7 +15,11 @@ import yaml
 from matplotlib import pyplot as plt
 from matplotlib.ticker import LogLocator, NullLocator
 
-from uqrl.evaluation.visualization import plot_learning_curve, plot_paired_differences
+from uqrl.evaluation.visualization import (
+    COMPARISON_COLORS, POLICY_COLORS,
+    plot_coverage_error, plot_epsilon_averaged, plot_learning_curve,
+    plot_paired_differences, plot_success_differences,
+)
 from uqrl.experiments.plan import load_plan
 from uqrl.experiments.results import (
     CONFIG, METRICS, PER_CONFIG, config_id, latest_execution, reindex,
@@ -98,6 +102,30 @@ def _setting(row):
 def _explores(row):
     """Epsilon 0 means no random exploration: only the bonus drives exploration."""
     return row["epsilon"] == "mean" or float(row["epsilon"]) > 0
+
+
+def _policy_family(row):
+    if row["approach"] == "epsilon_greedy" and _explores(row):
+        return "standard"
+    if row["bonus"] == "epistemic":
+        return "hybrid" if _explores(row) else "pure"
+    return None
+
+
+def _curve_colors(rows):
+    """Reserve each family's colour for its first curve, then distinguish variants."""
+    colors = {}
+    for row in rows:
+        family = _policy_family(row)
+        if family and POLICY_COLORS[family] not in colors.values():
+            colors[row["config_id"]] = POLICY_COLORS[family]
+    remaining = [color for color in COMPARISON_COLORS if color not in colors.values()]
+    palette = cycle(remaining + list(colors.values()))
+    for row in rows:
+        key = row["config_id"]
+        if key not in colors:
+            colors[key] = next(palette)
+    return colors
 
 
 def _average_epsilon(groups):
@@ -210,14 +238,14 @@ def _plots(output, groups, frames, *, title, label=_label, log_scale=()):
     metrics = [key for key in CURVES if all(row[key] for row in metadata)]
     if len({row["transition"] for row in metadata}) > 1:
         metrics = list(PERFORMANCE)
-    colors = [*plt.cm.tab20.colors[::2], *plt.cm.tab20.colors[1::2]]
+    colors = _curve_colors(metadata)
     for metric in metrics:
         figure, axis = plt.subplots(figsize=(11, max(4.5, len(groups) * 0.3)), layout="constrained")
         lines = []
-        for i, (key, runs) in enumerate(groups.items()):
+        for key, runs in groups.items():
             values = torch.tensor([[float(row[metric]) for row in run] for run in runs.values()])
             plot_learning_curve(
-                frames, values, ax=axis, color=colors[i % len(colors)], label=labels[key],
+                frames, values, ax=axis, color=colors[key], label=labels[key],
                 ylabel=CURVES[metric],
             )
             lines.append(axis.lines[-1])
@@ -304,9 +332,7 @@ def _lr_grid(output, averaged, frames, log_scale=()):
     metrics = [key for key in GRID if all(row[key] for row in rows)]
     if len({row["transition"] for row in rows}) > 1:
         metrics = [key for key in metrics if key in PERFORMANCE]
-    names = list(dict.fromkeys(name for groups in averaged.values() for name in groups))
-    palette = [*plt.cm.tab20.colors[::2], *plt.cm.tab20.colors[1::2]]
-    colors = {name: palette[i % len(palette)] for i, name in enumerate(names)}
+    colors = _curve_colors(rows)
     ncols = min(3, len(lrs))
     nrows = ceil(len(lrs) / ncols)
     output.mkdir(parents=True, exist_ok=True)
@@ -348,7 +374,52 @@ def _lr_grid(output, averaged, frames, log_scale=()):
         plt.close(figure)
 
 
-def _bonus_effects(output, groups, summary, baselines, averaged):
+def _save_overview(output, name, figure):
+    figure.savefig(output / f"{name}.png", dpi=160)
+    plt.close(figure)
+
+
+def _epistemic_overview(output, groups, averaged, frames, log_scale):
+    """Pool runs for the curves, but use matched final observations for the grid."""
+    families = defaultdict(list)
+    for runs in groups.values():
+        row = next(iter(runs.values()))[0]
+        if family := _policy_family(row):
+            families[family].extend(runs.values())
+    if "standard" not in families or len(families) < 2:
+        return
+    metrics = ("pairs_100", "mean_transition_tv")
+    if any(not r[k] for runs in families.values() for run in runs for r in run for k in metrics):
+        return  # Older tables and runs without a posterior lack map-wide metrics.
+    lake = families["standard"][0][0]["map"]
+    pairs = 4 * sum(tile in "SF" for tile in lake)
+    curves = {
+        name: [torch.tensor([[float(r[k]) for r in run] for run in runs],
+                            dtype=torch.float64).mean(0) for k in metrics]
+        for name, runs in families.items()
+    }
+    _save_overview(output, "coverage_error", plot_coverage_error(
+        frames, curves, pairs=pairs, log_tv="transition_tv" in log_scale))
+
+    cells = defaultdict(list)
+    for lr, (subset, matches) in averaged.items():
+        for name, base in matches.items():
+            row = next(iter(subset[name].values()))[0]
+            if row["bonus"] != "epistemic" or not _explores(row):
+                continue
+            for seed in _shared(subset[name], subset[base]):
+                hybrid, greedy = subset[name][seed][-1], subset[base][seed][-1]
+                cells[lr, float(row["beta"])].append((
+                    100 * (float(hybrid["success_rate"]) - float(greedy["success_rate"])),
+                    float(hybrid["pairs_100"]) - float(greedy["pairs_100"]),
+                    float(greedy["mean_transition_tv"]) - float(hybrid["mean_transition_tv"]),
+                ))
+    if cells:
+        gains = {key: tuple(map(mean, zip(*rows))) for key, rows in cells.items()}
+        _save_overview(output, "epsilon_averaged", plot_epsilon_averaged(gains, pairs=pairs))
+
+
+def _bonus_effects(output, groups, summary, baselines, averaged, frames):
     """Seed-paired success difference of each bonus against epsilon-greedy, by learning rate.
 
     With exploration, each seed's difference averages every matched (epsilon, beta)
@@ -360,6 +431,8 @@ def _bonus_effects(output, groups, summary, baselines, averaged):
     bonuses = defaultdict(lambda: defaultdict(list))
     for key, base in baselines.items():
         row = metadata[key]
+        if not _explores(row):
+            continue
         bonuses[row["bonus"], True][float(row["learning_rate"])].append(
             (groups[key], groups[base]))
     for lr, (subset, matches) in averaged.items():
@@ -367,11 +440,12 @@ def _bonus_effects(output, groups, summary, baselines, averaged):
             row = next(iter(subset[name].values()))[0]
             if not _explores(row):
                 bonuses[row["bonus"], False][lr].append((subset[name], subset[base]))
-    total = int(summary[0]["total_frames"])
+    total = int(frames[-1])
     panels = {
         "Mean over the learning curve": lambda run: mean(float(r["success_rate"]) for r in run),
         f"Final checkpoint ({total:,} frames)": lambda run: float(run[-1]["success_rate"]),
     }
+    epistemic = {}
     for (bonus, explores), by_lr in bonuses.items():
         tables = []
         for score in panels.values():
@@ -388,6 +462,9 @@ def _bonus_effects(output, groups, summary, baselines, averaged):
             tables.append(rows)
         if not tables[0]:
             continue
+        family = "hybrid" if explores else "pure"
+        if bonus == "epistemic":
+            epistemic[family] = tables
         figure, axes = plt.subplots(1, 2, sharex=True, sharey=True, layout="constrained",
                                     figsize=(11, 1.6 + 0.7 * len(tables[0])))
         name = bonus.capitalize() if explores else f"Pure-{bonus}"
@@ -403,6 +480,7 @@ def _bonus_effects(output, groups, summary, baselines, averaged):
         for axis, title, rows in zip(axes, panels, tables):
             plot_paired_differences(
                 rows, ax=axis, pooled="All" if "All" in rows else None, ylabel="Learning rate",
+                color=POLICY_COLORS[family] if bonus == "epistemic" else COMPARISON_COLORS[0],
                 xlabel=f"Success rate difference ({name} {MINUS} {GREEDY})",
             )
             axis.set_title(title, loc="left")
@@ -412,6 +490,9 @@ def _bonus_effects(output, groups, summary, baselines, averaged):
         figure.legend(handles, labels, loc="outside lower center", ncols=2)
         figure.savefig(output / filename, dpi=160)
         plt.close(figure)
+    if len(epistemic) == 2:
+        _save_overview(output, "success_differences", plot_success_differences(
+            epistemic, evaluations=len(frames), steps=total))
 
 
 def _report(output, rows, log_scale=()):
@@ -464,7 +545,8 @@ def _report(output, rows, log_scale=()):
     averaged = {}
     if len(by_lr) > 1 or len(by_eps) > 1:
         averaged = {lr: _average_epsilon(subset) for lr, subset in by_lr.items()}
-    _bonus_effects(output, groups, summary, baselines, averaged)
+        _epistemic_overview(output, groups, averaged, frames, log_scale)
+    _bonus_effects(output, groups, summary, baselines, averaged, frames)
     if len(by_lr) > 1:
         _lr_grid(output / "by_learning_rate", {lr: a for lr, (a, _) in averaged.items()}, frames,
                  log_scale)
@@ -516,6 +598,8 @@ def compare(root: Path, seeds=None, config_ids=None, *, plan=None, log_scale=Non
     found = set()
     with table.open(newline="", encoding="utf-8") as file:
         for row in csv.DictReader(file):
+            for metric in ("pairs_100", "mean_transition_tv"):
+                row.setdefault(metric, "")  # Portable tables written before map-wide metrics.
             key = row["config_id"], int(row["seed"])
             if row["approach"] == "separate":
                 row["approach"] = "epsilon_greedy"  # Name used by older results.csv files.

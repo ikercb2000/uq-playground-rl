@@ -52,7 +52,9 @@ The GIF above shows the first four episodes of one training run. The agent start
 
 ![Greedy success rate per learning rate, each policy averaged over epsilon](examples/frozen_lake/assets/results/success_rate_by_learning_rate.png)
 
-![Seed-paired success difference between the epistemic bonus and epsilon-greedy](examples/frozen_lake/assets/results/epistemic_vs_epsilon_greedy.png)
+The **hybrid** policy combines the epistemic bonus with random exploration. Across all 51 evaluations, it gains 7.5 percentage points over ε-greedy on average. The pure-epistemic policy loses 10.8 points. The right panel shows how these differences change by the final evaluation.
+
+![Success rate differences from ε-greedy for hybrid and pure epistemic exploration by learning rate, averaged over training and at 50,000 steps](examples/frozen_lake/assets/results/success_differences.png)
 
 **Results.**
 
@@ -61,13 +63,34 @@ The GIF above shows the first four episodes of one training run. The agent start
 - **It learns a better model.** For the tracked transition (moving down from the start cell), the final TV distance between the posterior mean and the true dynamics is 0.020 with the bonus and 0.032 with ε-greedy. The paired difference is −0.012 [−0.022, −0.002], with the same estimate at every learning rate. The KL divergence agrees: −0.010 [−0.018, −0.002].
 - **The bonus cannot replace random exploration.** At the final checkpoint pure-epistemic is clearly worse than ε-greedy at every learning rate. Its final success rate is 0.43 against 0.64, a paired difference of **−0.21 [−0.27, −0.16]**. Averaged over the learning curve it is −0.11 [−0.18, −0.04]. It keeps up for the first few thousand steps, then stalls: 0.35 at 10,000 steps and only 0.43 at 50,000. A larger bonus helps (0.31 with β = 0.5, 0.43 with β = 1 and 0.55 with β = 2.5), but none catches up. Its model of the tracked transition is no better than ε-greedy's either: +0.003 [−0.006, +0.012] in TV distance overall, and worse at learning rate 0.2, at +0.016 [+0.005, +0.027].
 
+<details>
+<summary>Success differences for individual seeds</summary>
+
+![Seed-paired success difference between the epistemic bonus and epsilon-greedy](examples/frozen_lake/assets/results/epistemic_vs_epsilon_greedy.png)
+
 ![Seed-paired success difference between pure-epistemic and epsilon-greedy](examples/frozen_lake/assets/results/pure_epistemic_vs_epsilon_greedy.png)
+
+</details>
+
+### How much of the lake does each policy explore?
+
+The lake has 11 nonterminal states and four actions per state. By 50,000 steps, the hybrid policy visits **35.4 of the 44 state-action pairs** at least 100 times on average, compared with 27.7 for ε-greedy and 25.1 for pure epistemic exploration. Its mean total variation (TV) error across all 44 pairs is also the lowest at 0.078.
+
+![State-action pairs with at least 100 visits and mean transition TV error over training for all three policies](examples/frozen_lake/assets/results/coverage_error.png)
+
+The next figure focuses on one state-action pair, moving down from the start cell.
 
 ![Transition TV error per learning rate on a log scale, each policy averaged over epsilon](examples/frozen_lake/assets/results/transition_tv_by_learning_rate.png)
 
 The TV error is drawn on a log scale (`output.log_scale` in the YAML), so the late differences remain visible. The epistemic curves keep falling until the end. Most pure-epistemic curves level off early, which matches the stall in success rate.
 
-**Caveats.** Six seeds give wide intervals, and the results cover one small map and one tracked transition. The bonus helps most when Q-learning itself is slow, which suggests it mainly speeds up exploration. A likely reason for the pure-epistemic stall is that the bonus shrinks as the posterior concentrates. The policy then turns greedy over a Q-table that is still wrong and stops trying the actions that could correct it. We have not tested this explanation. The [FrozenLake guide](examples/frozen_lake/README.md#read-the-comparison-plots) describes every figure in the report. To reproduce the results, run the commands in [Train once and compare saved results](#train-once-and-compare-saved-results).
+### How does the bonus weight affect the results?
+
+Each cell compares the hybrid policy with ε-greedy at 50,000 steps, averaged over matched nonzero ε values and seeds. At learning rate 0.05, **β = 1** gives the largest success gain (+13.4 percentage points), while **β = 2.5** covers the most additional pairs (+12.2) and reduces mean TV error the most (0.081).
+
+![Final changes in success rate, state-action coverage and mean TV error by learning rate and epistemic bonus weight](examples/frozen_lake/assets/results/epsilon_averaged.png)
+
+**Caveats.** Six seeds give wide intervals, and the results cover one small map. The bonus helps most when Q-learning itself is slow, which suggests it mainly speeds up exploration. A likely reason for the pure-epistemic stall is that the bonus shrinks as the posterior concentrates. The policy then turns greedy over a Q-table that is still wrong and stops trying the actions that could correct it. We have not tested this explanation. The [FrozenLake guide](examples/frozen_lake/README.md#epistemic-exploration-overview) describes every figure in the report. To reproduce the results, run the commands in [Train once and compare saved results](#train-once-and-compare-saved-results).
 
 ## Quick start
 
